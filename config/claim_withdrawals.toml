@@ -260,3 +260,21 @@ claim = "a7bcc850-3a6d-43ee-b94a-3c97906a9339"
 reason = "Iovance now guides the lifileucel EU MAA resubmission to 2027 (5 November 2026); the 2026 date is replaced"
 evidence = "own source"
 added = 2026-11-30
+
+[[withdrawal]]
+claim = "f28040be-1330-4ec9-b809-6fc99826476c"
+reason = "Misread: the Qtorin rapamycin NDA is Palvella's, a Ligand partner, not a Ligand event"
+evidence = "own source"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "8c086fef-c388-4588-8b8d-b45e047d5657"
+reason = "Misread: the Qtorin Phase 2 topline is Palvella's, a Ligand partner, not a Ligand event"
+evidence = "own source"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "68109c9d-efbe-4962-9e12-aa0faa2fd291"
+reason = "Misread: the ersodetug topline is Rezolute's, a Ligand partner, not a Ligand event"
+evidence = "own source"
+added = 2026-11-30
