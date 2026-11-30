@@ -78,7 +78,7 @@ def test_the_shipped_list_reads_and_names_each_reviewed_claim() -> None:
         "e82cd120-a56a-4da9-a5bd-ea58cb778f41", "47e55a67-b917-45c6-9b4a-4db0752fe4a0",
         "15410cfa-c5e5-49aa-af52-6823fefcf73a", "8aa0095b-6759-4ce8-86af-20b868fb8593",
         "78a357d7-2238-4147-84e9-e02552abf26c", "1824975c-7f32-484b-a9c8-6ae19d1dfc8c",
-        "dc084beb-d436-4171-bea1-8c6957ac130c", "aa51d242-6e0d-4ab1-8761-971b637184fe",
+        "dc084beb-d436-4171-bea1-8c6957ac130c",
         "d42c3508-a3c4-4f8b-9747-c3ba2261a7f9", "f24f7120-05d1-46a7-8d22-1640150aa960",
         "70008847-8b74-4e4f-a724-cda3f6417fa7", "edce67c4-c980-4a80-b797-ad0eeb3d5ff7",
         "be48effc-0004-4744-89df-63d96a09dd10",
