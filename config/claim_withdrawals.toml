@@ -206,3 +206,75 @@ claim = "f4e99f19-70df-4065-97da-945ccd681a90"
 reason = "Acadia's Q3 2026 results (4 November 2026) say the Japan Phase 3 trofinetide study is complete, with results consistent with LAVENDER"
 evidence = "https://acadia.com/en-us/media/news-releases/acadia-pharmaceuticals-reports-third-quarter-2026-financial-results"
 added = 2026-11-30
+
+[[withdrawal]]
+claim = "380d1881-8669-4455-be4d-94ea58d6a124"
+reason = "Disc reported APOLLO topline results for bitopertin on 19 October 2026"
+evidence = "https://finviz.com/news/403816/disc-medicine-announces-success-on-all-primary-and-secondary-endpoints-in-the-pivotal-phase-3-apollo-trial-of-bitopertin-in-adults-and-adolescents-with-erythropoietic-protoporphyria-epp"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "5ee6f274-5cd9-4433-b180-54781cf43e59"
+reason = "Second claim on the same APOLLO topline entry, an undated meeting sentence; the topline event has happened"
+evidence = "https://finviz.com/news/403816/disc-medicine-announces-success-on-all-primary-and-secondary-endpoints-in-the-pivotal-phase-3-apollo-trial-of-bitopertin-in-adults-and-adolescents-with-erythropoietic-protoporphyria-epp"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "3731940b-452d-4ddf-9b7a-6f38983a4219"
+reason = "Larimar completed its rolling BLA submission for nomlabofusp, per its own 9 November 2026 release"
+evidence = "https://www.sec.gov/Archives/edgar/data/1374690/000119312526453586/lrmr-ex99_1.htm"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "fbd8fff9-4ef7-4585-9790-6706ed8d355e"
+reason = "Indication sentence on the same Larimar rolling-BLA entry; the submission is complete"
+evidence = "https://www.sec.gov/Archives/edgar/data/1374690/000119312526453586/lrmr-ex99_1.htm"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "d38df84e-245c-440c-8242-d1a5af501119"
+reason = "Arrowhead has submitted the plozasiran sNDA to the FDA, per its own 12 November 2026 release"
+evidence = "https://www.sec.gov/Archives/edgar/data/879407/000087940726000077/arwr-202611128kex991.htm"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "4870b826-b011-4555-a15c-1b3940990d04"
+reason = "Arrowhead has submitted the plozasiran sNDA to the FDA, per its own 12 November 2026 release"
+evidence = "https://www.sec.gov/Archives/edgar/data/879407/000087940726000077/arwr-202611128kex991.htm"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "0f516ca6-199a-4120-9a33-3ad782eb2e19"
+reason = "Tyra's dabogratinib poster was at the AUA 2026 annual meeting in the spring; the meeting is over"
+evidence = "own source"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "6453c6c8-a427-4d48-b9af-285c21294232"
+reason = "Tyra's dabogratinib poster was at the AUA 2026 annual meeting in the spring; the meeting is over"
+evidence = "own source"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "a7bcc850-3a6d-43ee-b94a-3c97906a9339"
+reason = "Iovance now guides the lifileucel EU MAA resubmission to 2027 (5 November 2026); the 2026 date is replaced"
+evidence = "https://www.sec.gov/Archives/edgar/data/1425205/000110465926123030/tm2628901d1_ex99-1.htm"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "f28040be-1330-4ec9-b809-6fc99826476c"
+reason = "Misread: the Qtorin rapamycin NDA is Palvella's, a Ligand partner, not a Ligand event"
+evidence = "own source"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "8c086fef-c388-4588-8b8d-b45e047d5657"
+reason = "Misread: the Qtorin Phase 2 topline is Palvella's, a Ligand partner, not a Ligand event"
+evidence = "own source"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "68109c9d-efbe-4962-9e12-aa0faa2fd291"
+reason = "Misread: the ersodetug topline is Rezolute's, a Ligand partner, not a Ligand event"
+evidence = "own source"
+added = 2026-11-30
