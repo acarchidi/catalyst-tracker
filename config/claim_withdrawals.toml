@@ -186,17 +186,7 @@ reason = "Passage Bio's merger with Remix Therapeutics closed on 24 November 202
 evidence = "https://www.globenewswire.com/news-release/2026/11/24/3409891/0/en/remix-therapeutics-completes-closing-of-merger-with-passage-bio-and-previously-announced-100-million-private-placement.html"
 added = 2026-11-30
 
-[[withdrawal]]
-claim = "54fd1ebb-b893-474b-9266-7965cba6d4f1"
-reason = "Rallybio merged into Avenzo on 20 November 2026 (ticker AVZO); the entry shows the old name and ticker until successor companies are handled"
-evidence = "https://www.morningstar.com/news/business-wire/20261120707360/avenzo-therapeutics-announces-closing-of-merger-with-rallybio-corporation-and-previously-announced-215-million-concurrent-private-placement"
-added = 2026-11-30
 
-[[withdrawal]]
-claim = "33c08761-2970-44c1-ade3-da65efcad753"
-reason = "Rallybio merged into Avenzo on 20 November 2026 (ticker AVZO); the entry shows the old name and ticker until successor companies are handled"
-evidence = "https://www.morningstar.com/news/business-wire/20261120707360/avenzo-therapeutics-announces-closing-of-merger-with-rallybio-corporation-and-previously-announced-215-million-concurrent-private-placement"
-added = 2026-11-30
 
 [[withdrawal]]
 claim = "7793715d-1a33-44c0-b0f5-2af48fbb1dc5"

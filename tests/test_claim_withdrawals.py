@@ -81,12 +81,13 @@ def test_the_shipped_list_reads_and_names_each_reviewed_claim() -> None:
         "dc084beb-d436-4171-bea1-8c6957ac130c", "aa51d242-6e0d-4ab1-8761-971b637184fe",
         "d42c3508-a3c4-4f8b-9747-c3ba2261a7f9", "f24f7120-05d1-46a7-8d22-1640150aa960",
         "70008847-8b74-4e4f-a724-cda3f6417fa7", "edce67c4-c980-4a80-b797-ad0eeb3d5ff7",
-        "be48effc-0004-4744-89df-63d96a09dd10", "54fd1ebb-b893-474b-9266-7965cba6d4f1",
-        "33c08761-2970-44c1-ade3-da65efcad753", "7793715d-1a33-44c0-b0f5-2af48fbb1dc5",
+        "be48effc-0004-4744-89df-63d96a09dd10",
+        "7793715d-1a33-44c0-b0f5-2af48fbb1dc5",
         "f763b6d4-b2a0-497d-adad-e232a9dca401", "6e61c91f-f130-4720-ad5c-62a26e62f608",
         "f4e99f19-70df-4065-97da-945ccd681a90",
     ]  # fmt: skip
-    assert all(e.reason and e.added in (date(2026, 11, 24), date(2026, 11, 25), date(2026, 11, 30)) for e in entries)
+    accepted = (date(2026, 11, 24), date(2026, 11, 25), date(2026, 11, 30))
+    assert all(e.reason and e.added in accepted for e in entries)
 
 
 def test_a_prefix_shorter_than_eight_or_a_malformed_file_is_refused(tmp_path: Path) -> None:
