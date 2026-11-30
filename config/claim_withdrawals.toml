@@ -131,3 +131,69 @@ claim = "8aa0095b-6759-4ce8-86af-20b868fb8593"
 reason = "The same conditional relutrigine sNDA, from the 13 May 8-K; listed so an approval cannot publish it"
 evidence = "own source"
 added = 2026-11-25
+
+[[withdrawal]]
+claim = "78a357d7-2238-4147-84e9-e02552abf26c"
+reason = "Viridian already reported VRDN-008 Phase 1 data on 9 November 2026"
+evidence = "https://www.sec.gov/Archives/edgar/data/1590750/000119312526452665/d106932d8k.htm"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "1824975c-7f32-484b-a9c8-6ae19d1dfc8c"
+reason = "Viridian already reported VRDN-008 Phase 1 data on 9 November 2026"
+evidence = "https://www.sec.gov/Archives/edgar/data/1590750/000119312526452665/d106932d8k.htm"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "dc084beb-d436-4171-bea1-8c6957ac130c"
+reason = "Veradermics already reported VDPHL01 Study 304 topline data on 19 October 2026"
+evidence = "https://www.sec.gov/Archives/edgar/data/1827635/000182763526000036/exhibit991datarelease101926.htm"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "aa51d242-6e0d-4ab1-8761-971b637184fe"
+reason = "This claim comes from Veradermics' own 19 October 2026 data release; the event has happened"
+evidence = "https://www.sec.gov/Archives/edgar/data/1827635/000182763526000036/exhibit991datarelease101926.htm"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "d42c3508-a3c4-4f8b-9747-c3ba2261a7f9"
+reason = "Dogwood already reported Halneuron Phase 2b CINP topline data in its 23 November 2026 8-K"
+evidence = "https://www.sec.gov/Archives/edgar/data/1818844/000110465926130838/dwtx-ex99d1.htm"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "f24f7120-05d1-46a7-8d22-1640150aa960"
+reason = "Dogwood already reported Halneuron Phase 2b CINP topline data in its 23 November 2026 8-K"
+evidence = "https://www.sec.gov/Archives/edgar/data/1818844/000110465926130838/dwtx-ex99d1.htm"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "70008847-8b74-4e4f-a724-cda3f6417fa7"
+reason = "ProMIS's PMN310 CTAD poster was dated 16 to 19 November 2026 in its own quote; the meeting is over"
+evidence = "own source"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "edce67c4-c980-4a80-b797-ad0eeb3d5ff7"
+reason = "ProMIS's PMN310 CTAD poster was dated 16 to 19 November 2026 in its own quote; the meeting is over"
+evidence = "own source"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "be48effc-0004-4744-89df-63d96a09dd10"
+reason = "Passage Bio's merger with Remix Therapeutics closed on 24 November 2026"
+evidence = "https://www.globenewswire.com/news-release/2026/11/24/3409891/0/en/remix-therapeutics-completes-closing-of-merger-with-passage-bio-and-previously-announced-100-million-private-placement.html"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "54fd1ebb-b893-474b-9266-7965cba6d4f1"
+reason = "Rallybio merged into Avenzo on 20 November 2026 (ticker AVZO); the entry shows the old name and ticker until successor companies are handled"
+evidence = "https://www.morningstar.com/news/business-wire/20261120707360/avenzo-therapeutics-announces-closing-of-merger-with-rallybio-corporation-and-previously-announced-215-million-concurrent-private-placement"
+added = 2026-11-30
+
+[[withdrawal]]
+claim = "33c08761-2970-44c1-ade3-da65efcad753"
+reason = "Rallybio merged into Avenzo on 20 November 2026 (ticker AVZO); the entry shows the old name and ticker until successor companies are handled"
+evidence = "https://www.morningstar.com/news/business-wire/20261120707360/avenzo-therapeutics-announces-closing-of-merger-with-rallybio-corporation-and-previously-announced-215-million-concurrent-private-placement"
+added = 2026-11-30
