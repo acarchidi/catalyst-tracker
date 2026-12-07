@@ -12,9 +12,10 @@ person: plain code cannot tell a reworded indication from another event. A claim
 already cites is about that change's catalyst. Resolved catalysts are left out, so a new event of
 the same kind (a new FDA date after a refusal) becomes a new catalyst; but a deal that plain code
 found closed (ADR 0080) is kept aside, like a withdrawn one, so an older release of its "expected to
-close" date never makes it a new catalyst again. An entry merged into another as the same event
-(ADR 0082) is open no more; a claim that would fit only it waits for a person, and when the entry it
-was merged into is withdrawn or closed, the merged entry is set aside with it.
+close" date never makes it a new catalyst again; so is an event that plain code found already
+happened (ADR 0084). An entry merged into another as the same event (ADR 0082) is open no more; a
+claim that would fit only it waits for a person, and when the entry it was merged into is withdrawn,
+closed or found happened, the merged entry is set aside with it.
 
 Once a catalyst is live, its date passing is a change for the outcome tracker, not a reason to
 hold a claim about it, so `window_not_past` does not apply to such claims.
@@ -72,6 +73,9 @@ WINDOW_FIELDS = frozenset(
 DEAL_CLOSER = "deal_closer"
 # The plain-code role whose claims mark an entry merged into another as the same event (ADR 0082).
 DEDUPLICATOR = "deduplicator"
+# The plain-code role whose claims resolve an entry a later company release says happened (ADR 0084).
+EVENT_RESOLVER = "event_resolver"
+_DATED_BY_DOCUMENT = (DEAL_CLOSER, EVENT_RESOLVER)  # their status change dates from its document
 _TIERS: tuple[SourceTier, ...] = tuple(SourceTier)  # highest first (spec: Provenance, source ranking)
 _WORD = re.compile(r"\w+")
 
@@ -152,6 +156,8 @@ class LiveCatalyst:
     names: frozenset[str] = frozenset()
     parties: frozenset[str] = frozenset()  # a closed deal's counterparty names alone; else empty
     into: UUID | None = None  # a merged entry's kept entry (ADR 0082); else empty
+    # A happened event's facts (ADR 0084): "mark:…", "study:…", "venue:…" and "drug:…"; else empty.
+    facts: frozenset[str] = frozenset()
 
     @property
     def window(self) -> tuple[date, date]:
@@ -213,6 +219,9 @@ class LiveIndex:
     closed: Sequence[LiveCatalyst] = ()
     # Entries merged into another as the same event (ADR 0082), each with `into` set.
     merged: Sequence[LiveCatalyst] = ()
+    # Events found already happened (ADR 0084); each `source.published_at` is when the release that
+    # says so was published, and `facts` are what that event names.
+    happened: Sequence[LiveCatalyst] = ()
 
     def was_withdrawn(self, key: Key, published_at: datetime) -> bool:
         """Say whether the claim's event was withdrawn after review and its source is no newer.
@@ -235,6 +244,15 @@ class LiveIndex:
         held = [c for c in self.closed if names & c.parties or not names - c.names]
         return _set_aside(held, key, published_at)
 
+    def happened_before(self, key: Key, published_at: datetime) -> list[LiveCatalyst]:
+        """Return the happened events the claim may be about, from a source no newer (ADR 0084).
+
+        Matched on company, type, drugs and trials as `was_withdrawn` is. Whether the claim is held
+        is decided from what it names (`catalyst.publish.happened.held_by_happened`): held by
+        default, unless it names something outside the event.
+        """
+        return [c for c in _same_event(self.happened, key) if published_at <= c.source.published_at]
+
     def place(self, key: Key | None) -> Place:
         """Place a claim's event among the open published catalysts (a new event when it has no key)."""
         return place_among(key, self.catalysts, self.merged) if key is not None else Place()
@@ -244,15 +262,18 @@ class LiveIndex:
         return claim_id in self.cited or self.place(key).catalyst is not None
 
 
-def _set_aside(catalysts: Iterable[LiveCatalyst], key: Key, published_at: datetime) -> bool:
-    same = [
+def _same_event(catalysts: Iterable[LiveCatalyst], key: Key) -> list[LiveCatalyst]:
+    return [
         c
         for c in catalysts
         if (c.key.company_id, c.key.catalyst_type, c.key.drugs)
         == (key.company_id, key.catalyst_type, key.drugs)
         and (c.key.trials == key.trials or not c.key.trials or not key.trials)
     ]
-    return any(published_at <= c.source.published_at for c in same)
+
+
+def _set_aside(catalysts: Iterable[LiveCatalyst], key: Key, published_at: datetime) -> bool:
+    return any(published_at <= c.source.published_at for c in _same_event(catalysts, key))
 
 
 def _listed(stated: Mapping[str, Any], parts: Iterable[str]) -> frozenset[str]:
@@ -264,6 +285,19 @@ def _listed(stated: Mapping[str, Any], parts: Iterable[str]) -> frozenset[str]:
         for name in cast(list[object], listed)
         if isinstance(name, str)
     )
+
+
+def _happened_facts(agent: str, value: object) -> frozenset[str]:
+    """Return what a happened event names, from its resolving claim's value (ADR 0084); else nothing."""
+    if agent != EVENT_RESOLVER:
+        return frozenset()
+    stated = claim_value(value)
+    facts = {f"{prefix}:{name}" for prefix, part in _FACT_PARTS for name in _listed(stated, (part,))}
+    drug = stated.get("drug")
+    return frozenset(facts | ({f"drug:{drug}"} if isinstance(drug, str) and drug else set()))
+
+
+_FACT_PARTS = (("mark", "marks"), ("study", "studies"), ("venue", "venues"))
 
 
 def _merged_into(catalyst_id: UUID, agent: str, value: object) -> dict[UUID, UUID]:
@@ -295,6 +329,7 @@ def load_live(session: Session) -> LiveIndex:
     status_names: dict[UUID, frozenset[str]] = {}
     status_parties: dict[UUID, frozenset[str]] = {}
     status_into: dict[UUID, UUID] = {}
+    status_facts: dict[UUID, frozenset[str]] = {}
     changes = (
         select(
             change.c.catalyst_id,
@@ -316,11 +351,13 @@ def load_live(session: Session) -> LiveIndex:
         if row.field in WINDOW_FIELDS:
             window_source[row.catalyst_id] = Rank(SourceTier(row.source_tier), row.published_at)
         elif row.field == CatalystField.STATUS.value:  # the last one withdrew or closed it, if it is
-            closer = row.agent == DEAL_CLOSER  # a closing dates from its completion document
+            closer = row.agent == DEAL_CLOSER
+            dated = row.agent in _DATED_BY_DOCUMENT  # a closing or resolution dates from its document
             status_source[row.catalyst_id] = Rank(
-                SourceTier(row.source_tier), row.published_at if closer else row.learned_at
+                SourceTier(row.source_tier), row.published_at if dated else row.learned_at
             )
             status_agent[row.catalyst_id] = row.agent
+            status_facts[row.catalyst_id] = _happened_facts(row.agent, row.value)
             stated = claim_value(row.value) if closer else {}
             status_parties[row.catalyst_id] = _listed(stated, ("names", "deal_names"))  # its counterparties
             status_names[row.catalyst_id] = status_parties[row.catalyst_id] | _listed(stated, ("own_names",))
@@ -331,12 +368,14 @@ def load_live(session: Session) -> LiveIndex:
     withdrawn: list[LiveCatalyst] = []
     closed: list[LiveCatalyst] = []
     merged: list[LiveCatalyst] = []
+    happened: list[LiveCatalyst] = []
     for row in session.execute(select(catalyst)):
         live = Catalyst.model_validate(row, from_attributes=True)
         gone = live.status is CatalystStatus.WITHDRAWN
         done = live.status is CatalystStatus.RESOLVED
         joined = live.status is CatalystStatus.MERGED
-        if (done and status_agent.get(live.id) != DEAL_CLOSER) or (joined and live.id not in status_into):
+        agent = status_agent.get(live.id)
+        if (done and agent not in _DATED_BY_DOCUMENT) or (joined and live.id not in status_into):
             continue  # resolved or merged another way: left out
         source = (status_source if gone or done else window_source).get(live.id)
         if source is None:  # no change row: not written by the gate, so never matched to a claim
@@ -348,7 +387,8 @@ def load_live(session: Session) -> LiveIndex:
             frozenset(trials[live.id]),
             indication.get(live.id, ""),
         )
-        (merged if joined else withdrawn if gone else closed if done else found).append(
+        aside = happened if done and agent == EVENT_RESOLVER else closed
+        (merged if joined else withdrawn if gone else aside if done else found).append(
             LiveCatalyst(
                 live,
                 key,
@@ -357,24 +397,32 @@ def load_live(session: Session) -> LiveIndex:
                 status_names.get(live.id, frozenset()),
                 status_parties.get(live.id, frozenset()),
                 status_into.get(live.id),
+                status_facts.get(live.id, frozenset()),
             )
         )
-    merged = _set_aside_with_kept(merged, withdrawn, closed)
-    return LiveIndex(cited=cited, catalysts=found, withdrawn=withdrawn, closed=closed, merged=merged)
+    merged = _set_aside_with_kept(merged, withdrawn, closed, happened)
+    return LiveIndex(
+        cited=cited, catalysts=found, withdrawn=withdrawn, closed=closed, merged=merged, happened=happened
+    )
 
 
 def _set_aside_with_kept(
-    merged: list[LiveCatalyst], withdrawn: list[LiveCatalyst], closed: list[LiveCatalyst]
+    merged: list[LiveCatalyst],
+    withdrawn: list[LiveCatalyst],
+    closed: list[LiveCatalyst],
+    happened: list[LiveCatalyst],
 ) -> list[LiveCatalyst]:
-    """Set each merged entry aside as its kept entry is, withdrawn or closed (Opus review, finding 3).
+    """Set each merged entry aside as its kept entry is: withdrawn, closed or happened (Opus review, 3).
 
     It takes the kept entry's cutoff (when it was withdrawn, or when its completion document was
-    published) and a closed deal's names, so a claim fitting only the merged entry is held by the
-    same rules as ADR 0070 and ADR 0080. Return the merged entries whose kept entry is still open.
+    published), a closed deal's names and a happened event's facts, so a claim fitting only the
+    merged entry is held by the same rules as ADR 0070, ADR 0080 and ADR 0084. Return the merged
+    entries whose kept entry is still open.
     """
     by_id = {c.row.id: c for c in merged}
-    aside = {c.row.id: c for c in withdrawn} | {c.row.id: c for c in closed}
+    aside = {c.row.id: c for c in withdrawn} | {c.row.id: c for c in closed} | {c.row.id: c for c in happened}
     gone = {c.row.id for c in withdrawn}
+    done = {c.row.id for c in happened}
     still: list[LiveCatalyst] = []
     for entry in merged:
         target, seen = entry.into, {entry.row.id}
@@ -385,8 +433,8 @@ def _set_aside_with_kept(
         if kept is None:
             still.append(entry)
             continue
-        moved = replace(entry, source=kept.source, names=kept.names, parties=kept.parties)
-        (withdrawn if kept.row.id in gone else closed).append(moved)
+        moved = replace(entry, source=kept.source, names=kept.names, parties=kept.parties, facts=kept.facts)
+        (withdrawn if kept.row.id in gone else happened if kept.row.id in done else closed).append(moved)
     return still
 
 

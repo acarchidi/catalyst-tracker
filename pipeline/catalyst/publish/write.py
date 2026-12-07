@@ -43,7 +43,10 @@ stands behind is withdrawn, with a status change in its history; a listed claim 
 Next, every open merger or acquisition entry that a later stored document of its company says was
 completed is closed (`catalyst.publish.closed_deals`, ADR 0080), with a status change citing that
 document's sentence; a claim naming that deal's counterparty, from a document published no later
-than the completion document, is then held, so the deal never comes back. Last, two open entries
+than the completion document, is then held, so the deal never comes back. Beside it, every open
+readout, enrollment, submission, acceptance or presentation entry that a later release of its company
+says already happened is resolved the same way (`catalyst.publish.happened`, ADR 0084), and an older
+claim about it is held unless it names something outside that event. Last, two open entries
 that are surely one event are made one (`catalyst.publish.duplicates`, ADR 0082): one is kept as it
 is, the other marked merged, with a status change in its history and its claims shown as the kept
 entry's extra sources; a later claim that fits only the merged entry waits for a person.
@@ -72,6 +75,7 @@ from catalyst.logs import log_event
 from catalyst.publish import gate
 from catalyst.publish.closed_deals import CLOSED_EVENT, claim_deal_names, close_deals
 from catalyst.publish.duplicates import merge_duplicates
+from catalyst.publish.happened import HAPPENED_EVENT, held_by_happened, resolve_happened
 from catalyst.publish.live import (
     Key,
     LiveCatalyst,
@@ -163,6 +167,7 @@ class PublishReport:
     published_by_approval: int = 0  # claims a person approved that this run wrote
     catalysts_withdrawn: int = 0  # unpublished now by the reviewed withdrawal list (ADR 0070)
     deals_closed: int = 0  # closed now by a stored completion document (ADR 0080)
+    events_resolved: int = 0  # resolved now by a later release saying the event happened (ADR 0084)
     duplicates_merged: int = 0  # open entries merged now into another of the same event (ADR 0082)
     reasons: Counter[str] = field(default_factory=Counter[str])
 
@@ -504,6 +509,16 @@ def _write(session: Session, ready: list[_Ready], live: LiveIndex, run: _Run) ->
             run.results.setdefault(item.claim.id, []).append(result)
             _hold(run, item, CLOSED_EVENT)
             continue
+        happened = live.happened_before(item.key, item.candidate.rank.published_at)
+        title = claim_value(item.claim.value).get("title")
+        if happened and held_by_happened(
+            happened, f"{item.claim.quote}\n{title if isinstance(title, str) else ''}"
+        ):
+            # A release from before the event happened must not bring it back (ADR 0084).
+            result = CheckResult(gate.WRITER_CHECK, CheckOutcome.FAIL, HAPPENED_EVENT)
+            run.results.setdefault(item.claim.id, []).append(result)
+            _hold(run, item, HAPPENED_EVENT)
+            continue
         where = place_among(item.key, catalysts, live.merged)
         result = safe_to_write(item.candidate, where, today)
         if result.outcome is CheckOutcome.PASS and where.catalyst is None and _ended(item, today):
@@ -623,6 +638,7 @@ def publish_claims(
         run.withdrawn = load_withdrawn(session, withdrawals)
         report.catalysts_withdrawn = unpublish(session, run.withdrawn, run.at)
         report.deals_closed = close_deals(session, store, run.at)
+        report.events_resolved = resolve_happened(session, store, run.at)
         rows = _marked(session)
         report.claims_marked_publish = len(rows)
         live = load_live(session)
