@@ -75,13 +75,14 @@ from catalyst.outreach.digest import (
     render_page,
 )
 from catalyst.publish.estimates import SAMPLE_ROWS, preview_estimates, publish_estimates
+from catalyst.publish.happened import candidate_rows, find_happened
 from catalyst.publish.indication import publish_indications
 from catalyst.publish.run import decide_claims
 from catalyst.publish.sanity import check_safe_to_write
 from catalyst.publish.withdrawals import load_withdrawals, withdrawals_pending
 from catalyst.publish.write import publish_claims
 from catalyst.resolve_claims import resolve_claims
-from catalyst.sealed import SealError, generate_keypair, seal, unseal
+from catalyst.sealed import SealError, generate_keypair, load_public_line, seal, unseal
 from catalyst.snapshot_space import DEFAULT_WORKERS, compress_snapshots, snapshot_sources, snapshot_usage
 from catalyst.snapshots import (
     LocalSnapshotStore,
@@ -283,6 +284,24 @@ def _parser() -> argparse.ArgumentParser:
         "--max-minutes",
         type=float,
         help="With --dry-run: stop reading copies after this many minutes and print the counts so far.",
+    )
+    sweep = commands.add_parser(
+        "sweep-happened",
+        help=(
+            "List open entries whose event a later company release may say happened, for a person to "
+            "check before a reviewed withdrawal (ADR 0084). Read-only; free; no model calls; never writes."
+        ),
+    )
+    _store_arguments(sweep)
+    sweep.add_argument(
+        "--out",
+        type=Path,
+        help="Write every candidate here (JSON: entry, claim IDs, company, sentence, link); keep it private.",
+    )
+    sweep.add_argument(
+        "--seal-to",
+        dest="public",
+        help="Also print every candidate sealed to this one-line public key from seal-keygen.",
     )
     commands.add_parser(
         "resolve-claims", help="Match the names in extracted claims to companies, drugs, and trials (free)."
@@ -556,6 +575,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "decide-claims": _decide_claims,
         "publish-claims": _publish_claims,
         "publish-estimates": _publish_estimates,
+        "sweep-happened": _sweep_happened,
         "api": _serve,
         "mcp": _serve,
         "export-catalysts": _export,
@@ -1212,6 +1232,58 @@ def _publish_estimates(args: argparse.Namespace) -> int:
             print(f"Nothing written: {sample} already exists.", file=sys.stderr)
             return 1
     print(json.dumps(preview.counts(), indent=2))  # counts only: the rows name trials
+    return 0
+
+
+def _sweep_happened(args: argparse.Namespace) -> int:
+    """Print the candidate counts (ADR 0084); the candidates leave only in a private file or sealed."""
+    out: Path | None = args.out
+    public: str | None = args.public
+    if out is not None and out.exists():
+        print(f"Nothing read: {out} already exists.", file=sys.stderr)
+        return 1
+    if public is not None:
+        try:
+            load_public_line(public)
+        except SealError as error:
+            print(f"Nothing read: {error}.", file=sys.stderr)
+            return 2
+    try:
+        database = settings.database_url()
+        store = _open_store(args, create_bucket=False)
+    except settings.MissingSettingError as error:
+        print(error, file=sys.stderr)
+        return 2
+    engine = create_engine(database)
+    try:
+        with read_session(sessionmaker(engine)) as session:
+            sweep = find_happened(session, store)
+            rows = candidate_rows(session, sweep)
+    except OperationalError:
+        print("Nothing read: cannot reach the database. Is it running? See README.", file=sys.stderr)
+        return 1
+    finally:
+        engine.dispose()
+    note = (
+        "Candidates only: a person checks each one; a confirmed one goes on config/claim_withdrawals.toml "
+        "by its claim IDs (ADR 0070, ADR 0084)."
+    )
+    document = json.dumps({"note": note, "rows": rows}, indent=2)
+    if out is not None:
+        try:
+            with out.open("x", encoding="utf-8") as stream:
+                stream.write(document)
+        except FileExistsError:
+            print(f"Nothing written: {out} already exists.", file=sys.stderr)
+            return 1
+    print(json.dumps(sweep.counts(), indent=2))  # counts only: the rows name companies and quote releases
+    if public is not None:
+        print(seal(document.encode(), public), end="")
+    elif out is None:
+        print(
+            "No candidates printed: pass --seal-to with a public line, or --out for a private file.",
+            file=sys.stderr,
+        )
     return 0
 
 
