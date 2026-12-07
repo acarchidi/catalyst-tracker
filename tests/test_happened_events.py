@@ -362,6 +362,9 @@ def _event(kind: str = TOPLINE, drug: str = "bitopertin", **facts: Any) -> Event
         marks=frozenset(facts.get("marks", {"phase:2", "stage:topline"})),
         venues=frozenset(facts.get("venues", set())),
         source=facts.get("source", SOURCE),
+        indication=facts.get("indication", ""),
+        indication_matched=facts.get("indication_matched", ""),
+        known_indications=frozenset(facts.get("known_indications", set())),
     )
 
 
@@ -444,6 +447,171 @@ def test_another_event_of_the_same_drug_or_an_unsure_one_does_not_match(event: E
 )
 def test_the_same_event_matches(event: Event, sentence: str) -> None:
     assert sentence_matches(event, sentence)
+
+
+# --- Opus review of PR #200 at b9df5f2 ---
+
+VRDN: dict[str, Any] = {"drug": "VRDN-008", "studies": set[str](), "marks": {"phase:1", "stage:topline"}}
+MG = "Viridian today reported topline data from the Phase 1 trial of VRDN-008 in myasthenia gravis."
+TED = "Viridian today reported topline data from the Phase 1 trial of VRDN-008 in thyroid eye disease."
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        _event(**VRDN, indication="thyroid eye disease"),  # as written
+        _event(**VRDN, indication_matched="thyroid eye disease"),  # as matched
+        _event(  # a known indication named anywhere in the sentence
+            **VRDN,
+            indication="thyroid eye disease",
+            known_indications={"thyroid eye disease", "myasthenia gravis"},
+        ),
+    ],
+)
+def test_finding_1_a_sentence_naming_another_indication_does_not_match(event: Event) -> None:
+    assert not sentence_matches(event, MG)
+    assert sentence_matches(event, TED)
+
+
+def test_finding_1_an_indication_in_brackets_or_after_patients_with_agrees() -> None:
+    event = _event(**VRDN, indication="TED")
+    assert sentence_matches(event, TED.replace("thyroid eye disease", "thyroid eye disease (TED)"))
+    assert sentence_matches(
+        _event(**VRDN, indication="thyroid eye disease"),
+        TED.replace("in thyroid eye disease", "in patients with thyroid eye disease"),
+    )
+    assert sentence_matches(_event(**VRDN), MG)  # the entry states none: one side none (ADR 0082)
+    assert sentence_matches(
+        _event(**VRDN, indication="thyroid eye disease"), TED.replace(" in thyroid eye disease", "")
+    )
+
+
+ZX: dict[str, Any] = {"drug": "ZX-101", "studies": set[str](), "marks": {"phase:1", "stage:topline"}}
+
+
+@pytest.mark.parametrize(
+    ("event", "sentence"),
+    [
+        (
+            _event(**VRDN),
+            "Viridian today reported topline data from the Phase 1 trial of VRDN-008 and pembrolizumab.",
+        ),
+        (
+            _event(**ZX),
+            "Zenith today reported topline data from the Phase 1 trial of ZX-101 administered in combination "
+            "with pembrolizumab.",
+        ),
+        (
+            _event(**ZX),
+            "Zenith today reported topline data from the Phase 1 trial of ZX-101 dosed with pembrolizumab.",
+        ),
+        (
+            _event(**ZX),
+            "Zenith today reported topline data from the Phase 1 trial of ZX-101 given with Keytruda.",
+        ),
+        (
+            _event(**ZX),
+            "Zenith today reported topline data from the Phase 1 trial of ZX-101 plus chemotherapy.",
+        ),
+    ],
+)
+def test_finding_2_a_joining_word_anywhere_refuses_a_single_drug_entry(event: Event, sentence: str) -> None:
+    assert not sentence_matches(event, sentence)
+
+
+def test_finding_2_a_combination_entry_and_patients_with_still_match() -> None:
+    combination = _event(**(ZX | {"drug": "ZX-101 in combination with pembrolizumab"}))
+    assert sentence_matches(
+        combination,
+        "Zenith today reported topline data from the Phase 1 trial of ZX-101 in combination with "
+        "pembrolizumab.",
+    )
+    assert sentence_matches(
+        _event(**VRDN),
+        "Viridian today reported topline data from the Phase 1 trial of VRDN-008 in patients with TED.",
+    )
+
+
+def test_finding_3_time_points_and_parts_of_a_study_are_marks() -> None:
+    assert event_marks("reported positive 12-week data") == {"time:12w"}
+    assert event_marks("52-week topline data") == {"time:52w", "stage:topline"}
+    assert event_marks("data at Week 24 and Month 12") == {"time:24w", "time:12m"}
+    assert event_marks("initial data from the first cohort of patients") == {"subset:initial", "subset:first"}
+    assert event_marks("the first 20 patients") == {"subset:first"}
+    assert event_marks("the dose-escalation portion") == {"subset:dose-escalation", "subset:portion"}
+    assert event_marks("the dose-expansion cohort of the open-label extension") == {
+        "subset:dose-expansion",
+        "subset:extension",
+    }
+    assert event_marks("the low-dose arm of the Japanese sub-study") == {
+        "subset:arm",
+        "subset:sub-study",
+        "region:jp",
+    }
+    assert event_marks("preliminary results") == {"subset:preliminary"}
+
+
+def test_finding_3_a_52_week_entry_is_not_resolved_by_12_week_data() -> None:
+    event = _event(marks={"phase:2", "time:52w"})
+    assert not sentence_matches(
+        event, "Disc reported positive 12-week data from the Phase 2 APOLLO trial of bitopertin."
+    )
+    assert sentence_matches(
+        event, "Disc reported positive 52-week data from the Phase 2 APOLLO trial of bitopertin."
+    )
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        "data from the first cohort of patients in",
+        "initial data from",
+        "data from the first 20 patients in",
+        "data from the dose-escalation portion of",
+        "data from the open-label extension of",
+        "data from the low-dose arm of",
+        "data from the Japanese sub-study of",
+    ],
+)
+def test_finding_3_a_part_of_the_study_does_not_resolve_an_entry_without_one(part: str) -> None:
+    event = _event(marks={"phase:2"})
+    assert sentence_matches(event, "Disc reported data from the Phase 2 APOLLO trial of bitopertin.")
+    assert not sentence_matches(event, f"Disc reported {part} the Phase 2 APOLLO trial of bitopertin.")
+
+
+@pytest.mark.parametrize(
+    ("sentence", "kind"),
+    [
+        ("Arrowhead submitted an application for Orphan Drug Designation for plozasiran.", SUBMISSION),
+        (
+            "Arrowhead submitted an application for Breakthrough Therapy designation for plozasiran.",
+            SUBMISSION,
+        ),
+        ("Arrowhead has submitted its request for Breakthrough Therapy designation to the FDA.", SUBMISSION),
+        ("The FDA accepted the application for Breakthrough Therapy designation for plozasiran.", ACCEPTANCE),
+        ("Nkarta presented a trial-in-progress poster for NKX019 at ACR Convergence 2026.", CONFERENCE),
+    ],
+)
+def test_nits_a_designation_or_a_trial_in_progress_poster_does_not_count(sentence: str, kind: str) -> None:
+    assert happened_sentences(sentence, kind) == []
+
+
+def test_finding_1_on_the_database_another_indication_resolves_nothing(world: World) -> None:
+    _company(world, "Viridian Therapeutics, Inc.", "VRDN")
+    catalyst = _open(
+        world,
+        f"Topline data from the Phase 1 trial of VRDN-008 in thyroid eye disease are expected in the {H2}.",
+        drug="VRDN-008",
+        catalyst_type=TOPLINE,
+        title="Phase 1 topline data for VRDN-008 in thyroid eye disease",
+        indication="thyroid eye disease",
+    )
+    _document(world, _page(MG), NOW + 19 * DAY)
+    assert _publish(world, LATER)["events_resolved"] == 0
+    assert _status(world, catalyst) == "upcoming"
+    _document(world, _page(TED), NOW + 20 * DAY)
+    assert _publish(world, LATER)["events_resolved"] == 1
+    assert _status(world, catalyst) == "resolved"
 
 
 # --- Property tests ---

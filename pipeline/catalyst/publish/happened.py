@@ -51,6 +51,7 @@ from catalyst.extract.run import NEW_YORK, TEXT_TYPES
 from catalyst.extract.strict_text import visible_text
 from catalyst.extract.text import TEXT_VERSION, document_text, find_quote
 from catalyst.logs import log_event
+from catalyst.mesh import normal_words
 from catalyst.publish.closed_deals import sentence_spans
 from catalyst.publish.duplicates import title_marks
 from catalyst.publish.live import EVENT_RESOLVER, LiveCatalyst, claim_value, load_live
@@ -66,6 +67,7 @@ from catalyst.schemas import (
     ClaimSubject,
     Company,
     CompanyDocument,
+    Indication,
     SourceDocument,
     Trial,
 )
@@ -173,8 +175,17 @@ _SUBMITTED = (
 # A part, a start, or not an application at all: the first module of a rolling submission, a patent.
 _NOT_SUBMITTED = re.compile(
     r"\b(?:modules?|portions?|components?|parts?\s+of|first\s+part|initiat\w*|began|begun|begin\w*|start\w*|"
-    r"commenc\w*|patents?|abstracts?|trademarks?|8-K|10-Q|10-K|proxy|response|comments?|briefing)\b",
+    r"commenc\w*|patents?|abstracts?|trademarks?|8-K|10-Q|10-K|proxy|response|comments?|briefing|"
+    r"designations?|orphan|breakthrough|fast[\s-]track|rare\s+pediatric|RMAT)\b",
     _I,
+)
+# A designation request is not an application for approval (Opus review of PR #200, nit a).
+_DESIGNATION = re.compile(
+    r"\b(?:designations?|orphan|breakthrough|fast[\s-]track|rare\s+pediatric|RMAT)\b", _I
+)
+# A poster on a trial's design is not its data (Opus review of PR #200, nit b).
+_NOT_DATA = re.compile(
+    r"\btrial[\s-]in[\s-]progress\b|(?-i:\bTiP\b)|\b(?:study\s+)?design\b|\brationale\b", _I
 )
 _ROLLING = re.compile(r"\brolling\b", _I)
 _COMPLETED = re.compile(r"\bcomplet(?:ed|ion)\b", _I)
@@ -259,7 +270,11 @@ def _statement_at(sentence: str, catalyst_type: str) -> int | None:
                     or (_ROLLING.search(sentence) and not _COMPLETED.search(sentence))
                 ):
                     continue
-                if group is _ACCEPTED and not _ACCEPTED_APPLICATION.search(sentence):
+                if group is _ACCEPTED and (
+                    not _ACCEPTED_APPLICATION.search(sentence) or _DESIGNATION.search(sentence)
+                ):
+                    continue
+                if group is _PRESENTED and _NOT_DATA.search(sentence):
                     continue
                 return found.start()
     return None
@@ -300,18 +315,43 @@ _APPLICATIONS = (
 )
 _APPLICATION_PATTERNS = tuple((name, re.compile(pattern)) for name, pattern in _APPLICATIONS)
 _APPLICATION_REGION = {"nda": "us", "snda": "us", "bla": "us", "sbla": "us", "maa": "eu"}
-_STRICT_KINDS = ("phase", "stage", "part", "cohort", "app")  # must be the same on both sides (ADR 0082)
+# A time point ("12-week", "Week 24") and a part of a study ("initial", "the first 20 patients", "the
+# dose-escalation portion", "the open-label extension", "the low-dose arm") name a part of the event,
+# not the whole: they must be the same on both sides (Opus review of PR #200, finding 3).
+_TIME = re.compile(r"\b(\d{1,3})[\s-]*(week|wk|month|mo)s?\b", _I)
+_TIME_AT = re.compile(r"\b(week|month)\s+(\d{1,3})\b", _I)
+_SUBSETS = tuple(
+    (name, re.compile(pattern, _I))
+    for name, pattern in (
+        ("initial", r"\binitial\b"),
+        ("preliminary", r"\bpreliminary\b"),
+        ("first", r"\bfirst\s+(?:\d+\s+)?(?:cohorts?|patients|participants|subjects)\b"),
+        ("dose-escalation", r"\bdose[\s-]escalation\b"),
+        ("dose-expansion", r"\b(?:dose[\s-])?expansion\b"),
+        ("extension", r"\bextension\b|(?-i:\bOLE\b)"),
+        ("sub-study", r"\bsub[\s-]?stud(?:y|ies)\b"),
+        ("arm", r"\barms?\b"),
+        ("portion", r"\bportions?\b"),
+    )
+)
+# Must be the same on both sides (ADR 0082's strictness): one side naming a mark the other lacks is unsure.
+_STRICT_KINDS = ("phase", "stage", "part", "cohort", "app", "time", "subset")
 
 
 def event_marks(text: str) -> frozenset[str]:
-    """Return what the text says of phase, stage, part, cohort, application and regulator or region.
+    """Return what the text says of phase, stage, part, cohort, time point, application and region.
 
-    ADR 0082's `title_marks`, plus "part:b", "cohort:2" and the application ("app:bla"); an NDA,
+    ADR 0082's `title_marks`, plus "part:b", "cohort:2", a time point ("time:12w", "time:24w" for
+    "Week 24"), a part of a study ("subset:initial", "subset:first", "subset:extension" ...) and the
+    application ("app:bla"); an NDA,
     BLA or their supplements also say `region:us` and an MAA `region:eu`, however they are written.
     """
     marks = set(title_marks(text))
     marks |= {f"part:{m.group(1).casefold()}" for m in _PART.finditer(text)}
     marks |= {f"cohort:{m.group(1).casefold()}" for m in _COHORT.finditer(text)}
+    marks |= {f"time:{int(m.group(1))}{m.group(2)[0].casefold()}" for m in _TIME.finditer(text)}
+    marks |= {f"time:{int(m.group(2))}{m.group(1)[0].casefold()}" for m in _TIME_AT.finditer(text)}
+    marks |= {f"subset:{name}" for name, pattern in _SUBSETS if pattern.search(text)}
     applications = {name for name, pattern in _APPLICATION_PATTERNS if pattern.search(text)}
     marks |= {f"app:{name}" for name in applications}
     marks |= {f"region:{_APPLICATION_REGION[name]}" for name in applications if name in _APPLICATION_REGION}
@@ -321,7 +361,8 @@ def event_marks(text: str) -> frozenset[str]:
 def _marks_agree(entry: frozenset[str], sentence: frozenset[str]) -> bool:
     """Say whether the sentence states the entry's marks.
 
-    The same phase, stage, part, cohort and application, and no other (ADR 0082's strictness); and
+    The same phase, stage, part, cohort, time point, part of the study and application, and no
+    other (ADR 0082's strictness); and
     the entry's regulator or region, where the entry states one.
     """
     for kind in _STRICT_KINDS:
@@ -411,12 +452,48 @@ def venues(text: str) -> frozenset[str]:
 _SPAN = re.compile(r"\([^()]*\)|[^\s()]+")
 _EDGES = "\"'\u201c\u201d\u2018\u2019.,;:!?"
 _JOINED = re.compile(r"\s(?:in\s+combination\s+with|combined\s+with|with|plus)\s|\+", _I)
-_JOIN_AFTER = re.compile(
-    r"^\s*(?:\([^()]*\)\s*)?(?:in\s+combination\s+with|combined\s+with|plus|\+|with\s+(?!(?:no|a|an|the|its|"
-    r"their|patients?|participants?|subjects?|people|adults?|children|placebo|data|results|\d)\b))",
-    _I,
+# A joining word anywhere in the sentence (Opus review of PR #200, finding 2): "and", "in combination
+# with", "combined with", "plus", "+", or "with" before a drug-like name.
+_JOIN = re.compile(r"\b(?:and|in\s+combination\s+with|combined\s+with|plus)\b|\+", _I)
+_WITH = re.compile(r"(?<![\w-])([\w-]+)\s+with\s+([\w][\w\u2013-]*)", _I)
+_WITH_WHOM = frozenset(
+    {
+        "patients",
+        "patient",
+        "participants",
+        "subjects",
+        "people",
+        "adults",
+        "children",
+        "individuals",
+        "those",
+    }
+    | {"men", "women", "infants", "adolescents"}
 )
-_JOIN_BEFORE = re.compile(r"(?:in\s+combination\s+with|combined\s+with|plus|\+)\s*$", _I)
+_NOT_DRUGS = frozenset(
+    {"no", "a", "an", "the", "its", "their", "placebo", "data", "results", "regard", "respect"}
+)
+# Endings of international nonproprietary names: "pembrolizumab", "osimertinib", "luspatercept" ...
+_INN = re.compile(
+    r"(?:mab|nib|cept|stat|tide|parin|platin|taxel|rubicin|siran|rsen|fusp|cel|mide|lisib|ciclib|parib|degib|"
+    r"zomib|vir|glutide|gliflozin|xaban|kinra|tug|mycin|cillin|azole|tecan|sine|abine)$"
+)
+
+
+def _joined_anywhere(sentence: str) -> bool:
+    """Say whether a joining word stands anywhere in the sentence: the drug may be in a combination."""
+    if _JOIN.search(sentence):
+        return True
+    for found in _WITH.finditer(sentence):
+        before, after = found.group(1).casefold(), found.group(2)
+        if before in _WITH_WHOM or after.casefold() in _NOT_DRUGS or after[0].isdigit():
+            continue  # "patients with TED", "with no", "with placebo"
+        coded = any(ch.isdigit() for ch in after)
+        if coded or after[0].isupper() or _INN.search(after.casefold()):
+            return True
+    return False
+
+
 _LONGEST_NAME = 8  # words
 
 
@@ -424,19 +501,16 @@ def _names_drug(sentence: str, drug: str, same_drug: SameDrug) -> bool:
     """Say whether the sentence names the drug by ADR 0062's rule, and not in a combination it lacks."""
     if not name_key(drug):
         return False
-    combination = bool(_JOINED.search(drug))
+    if not _JOINED.search(drug) and _joined_anywhere(sentence):
+        return False  # possibly a combination the entry does not name: another programme (ADR 0062)
     spans = list(_SPAN.finditer(sentence))
     for i, first in enumerate(spans):
         if first.group(0).startswith("("):
             continue
         for last in spans[i : i + _LONGEST_NAME]:
             text = re.sub(r"['\u2019]s$", "", sentence[first.start() : last.end()].strip(_EDGES))
-            if not drug_names_agree(text, drug, same_drug):
-                continue
-            # The drug in a combination the entry does not name is another programme (ADR 0062).
-            return combination or not (
-                _JOIN_AFTER.match(sentence[last.end() :]) or _JOIN_BEFORE.search(sentence[: first.start()])
-            )
+            if drug_names_agree(text, drug, same_drug):
+                return True
     return False
 
 
@@ -481,6 +555,79 @@ def _dates_end(sentence: str) -> list[date]:
     return ends
 
 
+# --- Indications: as written and as matched (ADR 0082), against what the sentence names ---
+
+_INDICATION_AT = re.compile(
+    r"\b(?:in|for(?:\s+the\s+treatment\s+of)?)\s+(?:(?:adult|pediatric|paediatric|adolescent|elderly)\s+)?"
+    r"(?:(?:patients|participants|people|subjects|adults|children|individuals)\s+with\s+)?",
+    _I,
+)
+_INDICATION_STOP = re.compile(
+    r"[,.;:(]|\s(?:at|and|or|from|with|on|which|that|who|to|as|by|for|compared|versus|vs|in|following|after|"
+    r"during|of|were|was|is|are|has|have)\b",
+    _I,
+)
+_DISEASE_WORD = re.compile(
+    r"\b(?:diseases?|syndromes?|disorders?|cancers?|carcinomas?|tumou?rs?|lymphomas?|leuka?emias?|myelomas?|"
+    r"sarcomas?|melanomas?|gliomas?|gravis|sclerosis|arthritis|nephritis|nephropathy|hepatitis|dermatitis|"
+    r"colitis|fibrosis|failure|deficiency|dystrophy|atrophy|ataxia|ana?emia|porphyria|protoporphyria|lupus|"
+    r"psoriasis|asthma|diabetes|obesity|hypertension|hypertriglyceridemia|steatohepatitis|infections?|pain|"
+    r"epilepsy|seizures?|migraine|depression|schizophrenia|eczema|urticaria|neuropathy|myopathy|"
+    r"cardiomyopathy|myositis|vasculitis|thrombocytopenia|ha?emophilia|alopecia|vitiligo|keratitis|uveitis|"
+    r"retinopathy|degeneration|o?edema|pruritus)\b",
+    _I,
+)
+_DISEASE_SHORT = re.compile(r"^(?:[A-Z]{2,6}|Ig[A-Z]{1,3})$")  # "TED", "ALS", "MASH", "IgAN"
+_ALIAS = re.compile(r"^\s*\(([^()]{1,40})\)")
+_SHORTEST_KNOWN = 6  # letters: a known indication name shorter than this is too common a word to read
+
+
+def _within(words: tuple[str, ...], part: tuple[str, ...]) -> bool:
+    """Say whether `part` stands in `words`, word for word and in order."""
+    return bool(part) and any(words[i : i + len(part)] == part for i in range(len(words) - len(part) + 1))
+
+
+def _stated_indications(sentence: str, studies: frozenset[str]) -> list[tuple[tuple[str, ...], ...]]:
+    """Return each disease the sentence names after "in", "for" or "patients with", with its short form.
+
+    A phrase counts as a disease only when it holds a disease word ("gravis", "disease", "cancer") or
+    is a short form in capitals ("TED"); "in healthy volunteers" and "in the Phase 2 trial" name none.
+    """
+    found: list[tuple[tuple[str, ...], ...]] = []
+    for at in _INDICATION_AT.finditer(sentence):
+        rest = sentence[at.end() :]
+        stop = _INDICATION_STOP.search(rest)
+        phrase = (rest[: stop.start()] if stop else rest)[:80].strip()
+        if not phrase:
+            continue
+        short = _DISEASE_SHORT.match(phrase) is not None and name_key(phrase) not in studies
+        if not (_DISEASE_WORD.search(phrase) or short):
+            continue
+        alias = _ALIAS.match(rest[stop.start() :]) if stop else None
+        found.append((normal_words(phrase), *((normal_words(alias.group(1)),) if alias else ())))
+    return found
+
+
+def _indication_agrees(event: Event, sentence: str) -> bool:
+    """Say whether every disease the sentence names is the entry's, as written or as matched.
+
+    An entry that states no indication agrees with any (ADR 0082: one side none). A sentence that
+    names none agrees too. A known indication named anywhere in the sentence counts as named.
+    """
+    mine = [w for w in (normal_words(event.indication), normal_words(event.indication_matched)) if w]
+    if not mine:
+        return True
+    named = _stated_indications(sentence, event.studies)
+    words = normal_words(sentence)
+    for known in event.known_indications:
+        known_words = normal_words(known)
+        if sum(len(w) for w in known_words) >= _SHORTEST_KNOWN and _within(words, known_words):
+            named.append((known_words,))
+    return all(
+        any(_within(form, own) or _within(own, form) for form in forms for own in mine) for forms in named
+    )
+
+
 # --- The test of one sentence against one open entry ---
 
 
@@ -494,6 +641,9 @@ class Event:
     marks: frozenset[str]  # what its title and quote say of phase, stage, part, cohort, application, region
     venues: frozenset[str]  # for a presentation, the meetings its quotes name
     source: date  # when the source of its current window was published, New York date
+    indication: str = ""  # as its creating claim states it; empty when none (Opus review of PR #200, 1)
+    indication_matched: str = ""  # the name of the indication record it is matched to; empty when none
+    known_indications: frozenset[str] = frozenset()  # every indication record's name, to spot another one
 
 
 def _never(_a: str, _b: str) -> bool:
@@ -509,6 +659,8 @@ def _fits(event: Event, sentence: str, same_drug: SameDrug) -> bool:
         return False  # another study, or one named on one side only: another event, or unsure
     if not _marks_agree(event.marks, event_marks(sentence)):
         return False
+    if not _indication_agrees(event, sentence):
+        return False  # another disease: another event of the drug
     if event.catalyst_type == CONFERENCE and (len(event.venues) != 1 or venues(sentence) != event.venues):
         return False
     return not any(end < event.source for end in _dates_end(sentence))
@@ -601,11 +753,12 @@ class _Facts:
     creating: dict[UUID, str]
     quotes: defaultdict[UUID, list[str]]
     studies: defaultdict[UUID, set[str]]
+    indication: dict[UUID, str]  # as the creating claim states it
 
 
 def _facts(session: Session, ids: Sequence[UUID]) -> _Facts:
     change, claim = TABLES[CatalystChange], TABLES[Claim]
-    facts = _Facts({}, {}, {}, defaultdict(list), defaultdict(set))
+    facts = _Facts({}, {}, {}, defaultdict(list), defaultdict(set), {})
     rows = session.execute(
         select(change.c.catalyst_id, change.c.field, claim.c.value, claim.c.quote)
         .join(claim, claim.c.id == change.c.claim_id)
@@ -617,9 +770,10 @@ def _facts(session: Session, ids: Sequence[UUID]) -> _Facts:
             facts.quotes[row.catalyst_id].append(row.quote)
         if row.field == CatalystField.TITLE.value:  # set once, by the claim that created it
             stated = claim_value(row.value)
-            drug, title = stated.get("drug"), stated.get("title")
+            drug, title, indication = stated.get("drug"), stated.get("title"), stated.get("indication")
             facts.drug[row.catalyst_id] = drug if isinstance(drug, str) else ""
             facts.title[row.catalyst_id] = title if isinstance(title, str) else ""
+            facts.indication[row.catalyst_id] = indication if isinstance(indication, str) else ""
             facts.creating[row.catalyst_id] = row.quote
     link, trial = TABLES[CatalystTrial], TABLES[Trial]
     for row in session.execute(
@@ -643,6 +797,11 @@ def _open_entries(session: Session) -> list[_Open]:
     if not live:
         return []
     facts = _facts(session, [c.row.id for c in live])
+    table = TABLES[Indication]
+    indications: dict[UUID, str] = {
+        row.id: row.name for row in session.execute(select(table.c.id, table.c.name))
+    }
+    known = frozenset(indications.values())
     entries: list[_Open] = []
     for c in live:
         catalyst_id = c.row.id
@@ -665,6 +824,9 @@ def _open_entries(session: Session) -> list[_Open]:
             marks=marks,
             venues=meetings,
             source=c.source.published_at.astimezone(NEW_YORK).date(),
+            indication=facts.indication.get(catalyst_id, ""),
+            indication_matched=indications.get(c.row.indication_id, "") if c.row.indication_id else "",
+            known_indications=known,
         )
         kind = INTERIM if c.key.catalyst_type == TOPLINE and "stage:interim" in marks else c.key.catalyst_type
         entries.append(_Open(c, event, kind))
