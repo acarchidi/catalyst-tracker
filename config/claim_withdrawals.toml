@@ -278,3 +278,237 @@ claim = "68109c9d-efbe-4962-9e12-aa0faa2fd291"
 reason = "Misread: the ersodetug topline is Rezolute's, a Ligand partner, not a Ligand event"
 evidence = "own source"
 added = 2026-11-30
+
+[[withdrawal]]
+claim = "c20da50f-bc27-42bf-a747-18e1325ed413"
+reason = "iBio presented IBIO-610 activin E data at ObesityWeek in November 2026; the entry names no meeting."
+evidence = "https://www.sec.gov/Archives/edgar/data/1420720/000110465926128453/ibio-ex99d1.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "1803cd9e-853c-4aca-8ad5-475d06836cab"
+reason = "Compass presented full COMPANION-002 tovecimig results at the ESMO Congress in October 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1738021/000117184326007256/exh_991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "0f0a2611-33ec-4f69-b58c-0820a9eff249"
+reason = "Compass presented full COMPANION-002 tovecimig results at the ESMO Congress in October 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1738021/000117184326007256/exh_991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "949fda60-9fb6-4a9b-addf-0b2e7dc3b8f7"
+reason = "IDEAYA presented Phase 2 darovasertib data (OptimUM-01 expansion, OptimUM-09 neoadjuvant) at ESMO in October 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1676725/000119312526444225/idya-ex99_1.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "5b3dd7cb-8a07-4872-b50c-d87f8392b296"
+reason = "Benitec presented BB-301 Phase 1b/2a results, including 12-month Cohort 1 data, at ESGCT on 28 Oct 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1808898/000119312526459339/bntc-ex99_1.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "057abc99-0e16-472e-ac72-02f2f71a5d53"
+reason = "Ardelyx completed enrollment in the Phase 3 ACCEL trial of tenapanor in chronic idiopathic constipation, reported 3 Nov 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1437402/000143740226000058/ardx-20260930xexhibit991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "3723f9e3-7ce4-4d39-a2ad-ad7593020712"
+reason = "Mirum completed enrollment in the volixibat VANTAGE Phase 2b study in PBC, reported 5 Aug 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1759425/000175942526000044/mirm-20260805xexx991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "34e6fcb1-6614-46ff-9d1d-5bf6d4e587d9"
+reason = "Mirum completed enrollment in the volixibat VANTAGE Phase 2b study in PBC, reported 5 Aug 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1759425/000175942526000044/mirm-20260805xexx991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "df1dc6ee-5a08-4b54-b9f4-b7afbf7fbdf1"
+reason = "4DMT completed enrollment in the 4FRONT-2 Phase 3 trial of 4D-150 in wet AMD, reported Aug 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1650648/000119312526349160/fdmt-ex99_1.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "ce25e30e-ecc4-4b19-9122-467b542f1d5d"
+reason = "Kymera completed enrollment in the BROADEN2 Phase 2b trial of KT-621 in atopic dermatitis on 25 Jun 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1815442/000119312526281817/d62555dex991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "c77e61fa-bcf1-413a-8692-8914a4310bc3"
+reason = "Aura completed enrollment of 108 participants in the Phase 3 CoMpass trial of bel-sar, reported 9 Nov 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1501796/000119312526452620/aura-ex99_1.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "2726023a-b34b-4e0c-89e1-acd647ab9408"
+reason = "Aura completed enrollment of 108 participants in the Phase 3 CoMpass trial of bel-sar, reported 9 Nov 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1501796/000119312526452620/aura-ex99_1.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "44b18ef3-62f0-40ef-90a1-daaefb1dc1ed"
+reason = "Mirum completed enrollment in the LIVMARLI EXPAND Phase 3 study, reported 6 May 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1759425/000175942526000036/mirm-20260506xexx991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "ad0f1a63-1767-43ca-8eb1-922801238e1d"
+reason = "Mirum completed enrollment in the LIVMARLI EXPAND Phase 3 study, reported 6 May 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1759425/000175942526000036/mirm-20260506xexx991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "1b2ca0e9-55ba-472a-82f6-33f2bd42e33f"
+reason = "Travere's partner Chugai submitted a New Drug Application for sparsentan in Japan in June 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1438533/000143853326000062/a2026q2_8-kxex991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "95dde229-0660-44cb-8696-eb3cf0ab3af4"
+reason = "BioMarin submitted vosoritide for hypochondroplasia to the FDA (sNDA, mid-2026) and the EMA validated its EU filing by Nov 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1048477/000104847726000015/earningsrelease-6aug26ex991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "e16d21a2-a0d7-445e-890b-423603f706c3"
+reason = "BioMarin submitted vosoritide for hypochondroplasia to the FDA (sNDA, mid-2026) and the EMA validated its EU filing by Nov 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1048477/000104847726000015/earningsrelease-6aug26ex991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "65f8d02b-d88d-4189-a829-9abfcd5e93f6"
+reason = "UroGen's NDA for UGN-103 was accepted by the FDA in October 2026, so it was submitted."
+evidence = "https://www.sec.gov/Archives/edgar/data/1668243/000143774926034769/ex_1036873.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "f01dcb60-279b-45b0-bd71-05de50c68a86"
+reason = "Xenon submitted its NDA for azetukalner in focal seizures to the FDA in September 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1582313/000119312526453521/xene-ex99_1.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "cec6a204-8896-48ee-a390-32e3e5d8951a"
+reason = "AbCellera announced Phase 1 topline data for ABCL575, reported 9 Nov 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1703057/000170305726000058/q32026earningspressrelease.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "28861bd2-e173-4a46-bfbe-9aef94e3dede"
+reason = "Monte Rosa reported positive Phase 1 GFORCE-1 results for MRT-8102 on 1 Oct 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1826457/000119312526409833/glue-ex99_1.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "c8a6d416-2f9e-49ce-ab33-ebdb752a7b3f"
+reason = "Tenax announced topline results from the Phase 3 LEVEL trial of TNX-103 in August 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/34956/000119312526341236/d115761dex991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "1cdadc40-0f19-4a20-b097-19d7368b6e37"
+reason = "Kymera reported positive results from the completed KT-579 Phase 1 healthy volunteer trial on 29 Oct 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1815442/000119312526436965/kymr-ex99_1.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "ef381aac-e2df-471a-945c-0957308db3e4"
+reason = "Vanda announced positive Phase III results for tradipitant in GLP-1-induced vomiting in October 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1347178/000162828026067886/vnda8-k10282026exhibit991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "60010198-e80c-4def-842b-00d761b94374"
+reason = "Harrow announced topline results from the Phase 4 QUELL study of IHEEZO, reported 9 Nov 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1360214/000162828026072195/hrow-20261109xpressrelease.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "ed1e0697-720e-494f-8636-1017cf124377"
+reason = "MannKind reported positive Phase 1b INFLO-1 results for nintedanib DPI in IPF, reported 5 Nov 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/899460/000119312526449743/mnkd-ex99_1.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "3d569767-bb07-4058-aca1-24dc239f098f"
+reason = "MapLight reported Phase 2 IRIS results for ML-004 in autism spectrum disorder in July 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1770069/000119312526349490/d48818dex991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "e98d2569-a8fc-4e2f-bba8-4dafaa66faa4"
+reason = "MapLight reported Phase 2 IRIS results for ML-004 in autism spectrum disorder in July 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1770069/000119312526349490/d48818dex991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "118125fb-4ef5-422a-b750-a1a6305a6fd6"
+reason = "Mirum reported the EXPAND Phase 3 study of maralixibat met its primary endpoint, reported 3 Nov 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1759425/000175942526000061/mirm-20261103xexx991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "10dafe65-ff11-49b3-a1c2-0c2812709042"
+reason = "Spyre reported SPY072 SKYWAY sub-study results (RA, PsA, axSpA) on 3 Nov 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1636282/000163628226000132/spyre-20260930xexx991pd.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "676255b6-bc31-41ad-aa65-728789f9164a"
+reason = "Verastem reported updated VS-7375 Phase 1/2a data on 14 Oct 2026, inside the October window."
+evidence = "https://www.sec.gov/Archives/edgar/data/1526119/000110465926115687/tm2627537d4_ex99-2.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "830a5bd7-7f51-4e50-aa89-0b8739df108c"
+reason = "Attovia announced positive 12-week topline Phase 1b results for ATTO-1310, reported 9 Nov 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/2058707/000119312526453592/atto-ex99_1.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "29a3fba5-7e6d-4dc7-874c-c58dd01748fe"
+reason = "Cue announced positive topline Phase 2 results for CUE-221 (China trial) on 21 Sep 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1645460/000119312526396094/d21238dex991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "cab7255e-97b7-492e-829b-e5d702dd8b2e"
+reason = "Lexeo reported HEROIC-PKP2 data for LX2020 with 9 of 10 patients past 12 months on 16 Nov 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1907108/000119312526462015/lxeo-ex99_1.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "8ae23d2f-7ee8-4993-a03f-df0dec154984"
+reason = "Aclaris announced topline results from the Phase 2 ADMIRATION trial of ATI-045 in atopic dermatitis on 16 Nov 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1557746/000110465926127478/acrs-ex99d1.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "0fc13b1e-ca16-458d-81ec-2c0d0e9d20ca"
+reason = "Vanda announced positive topline Phase III results for tasimelteon in DSWPD in September 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1347178/000162828026067886/vnda8-k10282026exhibit991.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "a273b495-c385-4337-8234-1eb0e9273984"
+reason = "Aclaris announced positive primary results from the Phase 1b trials of ATI-052 in AD and asthma on 27 Oct 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1557746/000110465926118952/acrs-ex99d1.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "abdaa876-c5bb-41dc-8607-723ed2701066"
+reason = "Aclaris announced positive primary results from the Phase 1b trials of ATI-052 in AD and asthma on 27 Oct 2026."
+evidence = "https://www.sec.gov/Archives/edgar/data/1557746/000110465926118952/acrs-ex99d1.htm"
+added = 2026-12-07
+
+[[withdrawal]]
+claim = "07a8fbb7-5d81-4580-b39d-13f1df45e6e6"
+reason = "The FDA already approved the ANKTIVA sBLA expansion on 14 October 2026; the January 2027 PDUFA date is no longer upcoming"
+evidence = "https://immunitybio.com/fda-expands-anktiva-approval-for-bcg-unresponsive-non-muscle-invasive-bladder-cancer-to-cover-both-papillary-and-cis-disease/"
+added = 2026-12-07
