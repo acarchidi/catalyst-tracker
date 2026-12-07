@@ -24,7 +24,7 @@ def step(name: str) -> str:
 
 def test_no_plain_copy_of_a_data_file_reaches_the_log() -> None:
     body = text()
-    for name in ("export.json", "catalysts.json", "estimates-sample.json"):
+    for name in ("export.json", "catalysts.json", "estimates-sample.json", "happened.json"):
         assert not re.search(rf"\bcat\b[^|\n]*{re.escape(name)}", body)
         assert not re.search(rf"\btee\b[^|\n]*{re.escape(name)}", body)
     assert "upload-artifact" not in body
@@ -42,9 +42,10 @@ def test_files_leave_only_sealed_to_the_input_key() -> None:
     assert body.count('uv run catalyst seal --to "$PUBLIC_KEY" --in "$RUNNER_TEMP/catalysts.json"') == 1
     seal = 'uv run catalyst seal --to "$PUBLIC_KEY" --in "$RUNNER_TEMP/estimates-sample.json"'
     assert body.count(seal) == 1
+    assert body.count('uv run catalyst seal --to "$PUBLIC_KEY" --in "$RUNNER_TEMP/happened.json"') == 1
     # The key reaches the script through the environment, never pasted into it.
-    assert body.count("PUBLIC_KEY: ${{ inputs.public_key }}") == 3
-    assert body.count("inputs.public_key") == 3
+    assert body.count("PUBLIC_KEY: ${{ inputs.public_key }}") == 4
+    assert body.count("inputs.public_key") == 4
 
 
 def test_the_export_needs_a_key_before_it_reads_anything() -> None:
@@ -67,7 +68,7 @@ SAMPLE = "Preview estimated dates, writing nothing"
 
 def test_the_estimates_sample_is_a_mode_of_its_own() -> None:
     body = text()
-    assert "options: [extract, evaluate, export, estimates-sample]" in body
+    assert "options: [extract, evaluate, export, estimates-sample, sweep-happened]" in body
     assert "if: ${{ inputs.mode == 'estimates-sample' }}" in step(SAMPLE)
     # It writes nothing, so it does not bring the live database up to date either.
     migrate = step("Bring the live database up to date")
@@ -102,3 +103,32 @@ def test_the_estimates_sample_prints_counts_and_seals_the_rows_like_the_export()
     for name in ("SUPABASE_DB_URL", "SUPABASE_DB_PASSWORD", "SUPABASE_URL", "SUPABASE_SECRET_KEY"):
         assert f"{name}: ${{{{ secrets.{name} }}}}" in sample
     assert "CATALYST_ANTHROPIC_API_KEY" not in sample  # no model call
+
+
+SWEEP = "List events that may already have happened, writing nothing"
+
+
+def test_the_happened_sweep_is_a_read_only_mode_that_needs_a_key_first() -> None:
+    sweep = step(SWEEP)
+    assert "if: ${{ inputs.mode == 'sweep-happened' }}" in sweep
+    assert "sweep-happened" not in step("Bring the live database up to date")  # it writes nothing
+    assert "set -euo pipefail" in sweep
+    check = sweep.index('if [ -z "$PUBLIC_KEY" ]')
+    run = sweep.index("uv run catalyst sweep-happened")
+    assert check < run
+    assert "exit 1" in sweep[check:run]
+    assert "--snapshot-store supabase" in sweep[run:]
+    assert "timeout-minutes: 30" in sweep
+
+
+def test_the_happened_sweep_prints_counts_and_seals_the_candidates_like_the_export() -> None:
+    sweep = step(SWEEP)
+    assert '--out "$RUNNER_TEMP/happened.json" > "$RUNNER_TEMP/happened-counts.json"' in sweep
+    assert 'cat "$RUNNER_TEMP/happened-counts.json"' in sweep
+    seal = 'uv run catalyst seal --to "$PUBLIC_KEY" --in "$RUNNER_TEMP/happened.json"'
+    assert f'{seal} > "$RUNNER_TEMP/happened.sealed"' in sweep
+    assert sweep.index(seal) < sweep.index('cat "$RUNNER_TEMP/happened.sealed"')
+    assert sweep.count("happened.json") == 2  # written by the sweep, read only by seal
+    for name in ("SUPABASE_DB_URL", "SUPABASE_DB_PASSWORD", "SUPABASE_URL", "SUPABASE_SECRET_KEY"):
+        assert f"{name}: ${{{{ secrets.{name} }}}}" in sweep
+    assert "CATALYST_ANTHROPIC_API_KEY" not in sweep  # no model call

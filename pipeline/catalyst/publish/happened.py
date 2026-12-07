@@ -1,47 +1,42 @@
-"""Events that already happened: a later company release resolves the open entry (ADR 0084).
+"""Candidates for reviewed withdrawal: entries a later company release may say happened (ADR 0084).
 
 The extractor reads forward-looking statements only, so a release saying "announced positive
 topline results" or "completed enrollment" never makes a claim that updates the entry whose
-"topline data in 2H 2026" window it fulfils; the entry stayed listed as upcoming. ADR 0080 did this
-for mergers only. This plain code, run by the writer beside it, does it for six kinds of event:
-topline (and interim) readouts, enrollment completion, regulatory submissions (NDA, BLA, MAA, IND,
-sNDA), regulatory acceptance, and conference presentations.
+"topline data in 2H 2026" window it fulfils; the entry stays listed as upcoming. This plain code
+finds such entries for a person to check. It never writes: the writer does not run it, and nothing
+it finds is resolved or held automatically. A person (or a reviewer) reads each candidate, and the
+confirmed ones go on the reviewed withdrawal list (ADR 0070). Automatic resolving by word rules was
+tried and rejected after two Opus review rounds of PR #200; a model-based outcome reader may come
+later.
 
-For each open entry of those types, it reads the company's own releases (8-K Exhibit 99) published
-after the source of the entry's current window, outside any "About ..." or forward-looking section,
-and looks for one visible sentence that says, in the past or perfect tense, that the event happened.
-The sentence must also:
-- name the entry's drug, by ADR 0062's name rule; an entry without a drug is never resolved;
-- name the entry's trial or study when the entry has one, and no other; and none when it has none;
-- state the same phase, stage (interim, final, topline), part or cohort, and application (NDA, BLA,
-  MAA, IND ...) as the entry, and the same regulator or region where the entry states one;
-- for a presentation, name the entry's one meeting;
-- hold no future or conditional word anywhere ("expects", "plans", "will", "on track", "if"), no
-  denial or history word before its statement ("not", "previously", "following"), and no date
-  before the entry's own source.
-A sentence that fits two open entries of one type resolves neither. When unsure, nothing happens.
-
-A match becomes a claim of its own (agent `event_resolver`, the sentence as its verbatim quote,
-placed in the stored copy's text), and a `status` change to `resolved` citing it, later than the
-entry's last change. It never creates or moves an entry and never publishes anything new; a
-resolved entry is open no more, so a re-run finds nothing to do.
+For each open entry of six kinds (topline and interim readouts, enrollment completion, regulatory
+submissions, regulatory acceptance, conference presentations) that names a drug, it reads the
+company's own releases (8-K Exhibit 99) published after the source of the entry's window, outside
+any "About ..." or forward-looking section, and lists each visible sentence that:
+- says, in the past or perfect tense, that an event of the entry's type happened, with no future or
+  conditional word ("expects", "plans", "will", "if") and no denial or history word before it;
+- names the entry's drug, by ADR 0062's name rule;
+- does not plainly contradict the entry: another study when both name one, another value of a mark
+  both state (Phase 1 against Phase 2, Part A against Part B, 12-week against 52-week, an IND
+  against an NDA), another region the entry states, another meeting both name, or a date before the
+  entry's own source.
+Anything less sure is listed with flags for the reader: combination wording, another disease, a
+study, mark or meeting named on one side only. False positives are fine; every candidate is read.
 """
 
 from __future__ import annotations
 
 import calendar
-import logging
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
 from pydantic import JsonValue
-from sqlalchemy import and_, or_, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from catalyst.db.tables import TABLES
@@ -49,22 +44,18 @@ from catalyst.extract.agent import ROLE
 from catalyst.extract.injection import invisible_characters
 from catalyst.extract.run import NEW_YORK, TEXT_TYPES
 from catalyst.extract.strict_text import visible_text
-from catalyst.extract.text import TEXT_VERSION, document_text, find_quote
-from catalyst.logs import log_event
+from catalyst.extract.text import document_text, find_quote
 from catalyst.mesh import normal_words
-from catalyst.publish.closed_deals import sentence_spans
 from catalyst.publish.duplicates import title_marks
-from catalyst.publish.live import EVENT_RESOLVER, LiveCatalyst, claim_value, load_live
+from catalyst.publish.live import LiveCatalyst, claim_value, load_live
 from catalyst.references import load_reference_data
 from catalyst.schemas import (
-    Catalyst,
     CatalystChange,
     CatalystField,
     CatalystStatus,
     CatalystTrial,
     CatalystType,
     Claim,
-    ClaimSubject,
     Company,
     CompanyDocument,
     Indication,
@@ -77,33 +68,23 @@ from catalyst.verify.second import SameDrug, drug_names_agree, name_key
 from catalyst.verify.second_run import same_drug_rule
 
 __all__ = [
-    "EVENT_RESOLVER",
-    "HAPPENED_EVENT",
+    "Candidate",
     "Event",
-    "Resolution",
     "Sweep",
+    "candidate_flags",
+    "candidate_rows",
     "event_marks",
     "find_happened",
     "happened_sentences",
-    "held_by_happened",
-    "resolve_happened",
-    "sample_rows",
     "sentence_matches",
     "study_names",
     "venues",
 ]
 
-RULE_VERSION = "1.0.0"
-PROMPT_ID = "happened_events"  # no prompt: plain code; the field names the rule set and its version
-PROVIDER = MODEL = "plain code"
-FIELD_PREFIX = "happened:"
-HAPPENED_EVENT = "the event already happened; an older release cannot reopen it"
 RELEASES = "8-K EX-99%"  # every Exhibit 99 of an 8-K: the company's own releases filed with the SEC
 OPEN = (CatalystStatus.UPCOMING.value, CatalystStatus.SLIPPED.value)
 INTERIM = "interim_data"  # a topline readout entry whose stage is interim, counted on its own
-SAMPLE_SIZE = 40
-
-_log = logging.getLogger(__name__)
+SENTENCES_PER_ENTRY = 3  # at most this many candidate sentences are listed for one entry
 
 TOPLINE = CatalystType.TOPLINE_READOUT.value
 ENROLLMENT = CatalystType.ENROLLMENT_COMPLETION.value
@@ -111,6 +92,28 @@ SUBMISSION = CatalystType.REGULATORY_SUBMISSION.value
 ACCEPTANCE = CatalystType.REGULATORY_ACCEPTANCE.value
 CONFERENCE = CatalystType.CONFERENCE_PRESENTATION.value
 TYPES = (TOPLINE, ENROLLMENT, SUBMISSION, ACCEPTANCE, CONFERENCE)
+
+# Sentences are cut as ADR 0080 cuts them: lines, then sentence ends not after an abbreviation.
+_END = re.compile(r"[.!?](?=\s+[A-Z])|;(?=\s|$)")
+_ABBREVIATION_WORDS = (
+    "inc corp co ltd plc llc lp fla calif mass n.y u.s u.k jan feb mar apr jun jul aug sep sept oct nov dec "
+    "no nos mr ms mrs dr st vs e.g i.e approx"
+)
+_ABBREVIATIONS = frozenset(_ABBREVIATION_WORDS.split())
+
+
+def _sentence_spans(text: str) -> Iterable[tuple[int, int]]:
+    for line in re.finditer(r"[^\n]+", text):
+        start = line.start()
+        for end in _END.finditer(line.group(0)):
+            words = line.group(0)[: end.start()].split()
+            last = words[-1].strip("(),\"'\u201c\u201d\u2018\u2019").casefold() if words else ""
+            if end.group(0) == "." and (last in _ABBREVIATIONS or (len(last) == 1 and last.isalpha())):
+                continue
+            yield start, line.start() + end.end()
+            start = line.start() + end.end()
+        yield start, line.end()
+
 
 # --- The past-tense sentence ---
 
@@ -286,7 +289,7 @@ def happened_sentences(text: str, catalyst_type: str) -> list[Statement]:
     A sentence that opens an "About ..." paragraph is boilerplate and never counts.
     """
     found: list[Statement] = []
-    for start, end in sentence_spans(text):
+    for start, end in _sentence_spans(text):
         raw = text[start:end]
         sentence = raw.strip()
         if not sentence or len(sentence) > MAX_QUOTE_CHARS or _ABOUT.match(sentence):
@@ -316,8 +319,7 @@ _APPLICATIONS = (
 _APPLICATION_PATTERNS = tuple((name, re.compile(pattern)) for name, pattern in _APPLICATIONS)
 _APPLICATION_REGION = {"nda": "us", "snda": "us", "bla": "us", "sbla": "us", "maa": "eu"}
 # A time point ("12-week", "Week 24") and a part of a study ("initial", "the first 20 patients", "the
-# dose-escalation portion", "the open-label extension", "the low-dose arm") name a part of the event,
-# not the whole: they must be the same on both sides (Opus review of PR #200, finding 3).
+# dose-escalation portion", "the low-dose arm", "the 300 mg dose", "the Japanese cohort").
 _TIME = re.compile(r"\b(\d{1,3})[\s-]*(week|wk|month|mo)s?\b", _I)
 _TIME_AT = re.compile(r"\b(week|month)\s+(\d{1,3})\b", _I)
 _SUBSETS = tuple(
@@ -332,19 +334,20 @@ _SUBSETS = tuple(
         ("sub-study", r"\bsub[\s-]?stud(?:y|ies)\b"),
         ("arm", r"\barms?\b"),
         ("portion", r"\bportions?\b"),
+        ("dose", r"\b\d+(?:\.\d+)?\s*(?:mg|mcg|\u00b5g|ug|g|mg/kg|mg/m2)\b"),
+        ("group", r"(?-i:\b[A-Z][a-z]+)\s+(?:cohort|patients|population|subgroup)\b"),
     )
 )
-# Must be the same on both sides (ADR 0082's strictness): one side naming a mark the other lacks is unsure.
-_STRICT_KINDS = ("phase", "stage", "part", "cohort", "app", "time", "subset")
+_KINDS_OF_MARK = ("phase", "stage", "part", "cohort", "app", "time", "subset")
 
 
 def event_marks(text: str) -> frozenset[str]:
     """Return what the text says of phase, stage, part, cohort, time point, application and region.
 
     ADR 0082's `title_marks`, plus "part:b", "cohort:2", a time point ("time:12w", "time:24w" for
-    "Week 24"), a part of a study ("subset:initial", "subset:first", "subset:extension" ...) and the
-    application ("app:bla"); an NDA,
-    BLA or their supplements also say `region:us` and an MAA `region:eu`, however they are written.
+    "Week 24"), a part of a study ("subset:initial", "subset:first", "subset:dose" for "300 mg",
+    "subset:group" for "the Japanese cohort" ...) and the application ("app:bla"); an NDA, BLA or
+    their supplements also say `region:us` and an MAA `region:eu`, however they are written.
     """
     marks = set(title_marks(text))
     marks |= {f"part:{m.group(1).casefold()}" for m in _PART.finditer(text)}
@@ -358,20 +361,29 @@ def event_marks(text: str) -> frozenset[str]:
     return frozenset(marks)
 
 
-def _marks_agree(entry: frozenset[str], sentence: frozenset[str]) -> bool:
-    """Say whether the sentence states the entry's marks.
+def _of_kind(marks: Iterable[str], kind: str) -> set[str]:
+    return {m for m in marks if m.startswith(f"{kind}:")}
 
-    The same phase, stage, part, cohort, time point, part of the study and application, and no
-    other (ADR 0082's strictness); and
-    the entry's regulator or region, where the entry states one.
+
+def _mark_findings(entry: frozenset[str], sentence: frozenset[str]) -> tuple[bool, list[str]]:
+    """Return whether the marks contradict (both sides state a kind, with other values), and flags.
+
+    A kind stated on one side only is a flag: "the release names subset:dose, the entry does not".
+    The entry's region is a contradiction only when the entry states one.
     """
-    for kind in _STRICT_KINDS:
-        if {m for m in entry if m.startswith(f"{kind}:")} != {
-            m for m in sentence if m.startswith(f"{kind}:")
-        }:
-            return False
-    regions = {m for m in entry if m.startswith("region:")}
-    return not regions or regions == {m for m in sentence if m.startswith("region:")}
+    flags: list[str] = []
+    for kind in _KINDS_OF_MARK:
+        mine, theirs = _of_kind(entry, kind), _of_kind(sentence, kind)
+        if mine and theirs and mine != theirs:
+            return True, []
+        if theirs and not mine:
+            flags.append(f"the release names {', '.join(sorted(theirs))}; the entry does not")
+        elif mine and not theirs:
+            flags.append(f"the entry names {', '.join(sorted(mine))}; the release does not")
+    regions = _of_kind(entry, "region")
+    if regions and _of_kind(sentence, "region") and regions != _of_kind(sentence, "region"):
+        return True, []
+    return False, flags
 
 
 _CODE = r"[A-Z][A-Z0-9]*(?:[-\u2013][A-Z0-9]+)*"
@@ -452,10 +464,32 @@ def venues(text: str) -> frozenset[str]:
 _SPAN = re.compile(r"\([^()]*\)|[^\s()]+")
 _EDGES = "\"'\u201c\u201d\u2018\u2019.,;:!?"
 _JOINED = re.compile(r"\s(?:in\s+combination\s+with|combined\s+with|with|plus)\s|\+", _I)
-# A joining word anywhere in the sentence (Opus review of PR #200, finding 2): "and", "in combination
-# with", "combined with", "plus", "+", or "with" before a drug-like name.
-_JOIN = re.compile(r"\b(?:and|in\s+combination\s+with|combined\s+with|plus)\b|\+", _I)
-_WITH = re.compile(r"(?<![\w-])([\w-]+)\s+with\s+([\w][\w\u2013-]*)", _I)
+_LONGEST_NAME = 8  # words
+
+
+def _names_drug(sentence: str, drug: str, same_drug: SameDrug) -> bool:
+    """Say whether the sentence names the drug by ADR 0062's rule."""
+    if not name_key(drug):
+        return False
+    spans = list(_SPAN.finditer(sentence))
+    for i, first in enumerate(spans):
+        if first.group(0).startswith("("):
+            continue
+        for last in spans[i : i + _LONGEST_NAME]:
+            text = re.sub(r"['\u2019]s$", "", sentence[first.start() : last.end()].strip(_EDGES))
+            if drug_names_agree(text, drug, same_drug):
+                return True
+    return False
+
+
+# Words that may join the drug to another treatment: a flag for the reader, never a refusal.
+_COMBINED = re.compile(
+    r"\b(?:in\s+combination\s+with|combined\s+with|plus|added\s+to|add-on|on\s+top\s+of|background\s+"
+    r"(?:therapy|treatment)|standard\s+of\s+care|chemotherapy|inhibitors?|regimen|co-administered|"
+    r"coadministered)\b|\+",
+    _I,
+)
+_JOINED_TO = re.compile(r"(?<![\w-])([\w-]+)\s+(?:and|with)\s+(?:an?\s+)?([\w][\w\u2013/-]*)", _I)
 _WITH_WHOM = frozenset(
     {
         "patients",
@@ -470,47 +504,27 @@ _WITH_WHOM = frozenset(
     }
     | {"men", "women", "infants", "adolescents"}
 )
-_NOT_DRUGS = frozenset(
-    {"no", "a", "an", "the", "its", "their", "placebo", "data", "results", "regard", "respect"}
-)
+_NOT_DRUGS = frozenset({"no", "the", "its", "their", "placebo", "data", "results", "regard", "respect"})
 # Endings of international nonproprietary names: "pembrolizumab", "osimertinib", "luspatercept" ...
 _INN = re.compile(
     r"(?:mab|nib|cept|stat|tide|parin|platin|taxel|rubicin|siran|rsen|fusp|cel|mide|lisib|ciclib|parib|degib|"
     r"zomib|vir|glutide|gliflozin|xaban|kinra|tug|mycin|cillin|azole|tecan|sine|abine)$"
 )
+_SHORT_FORM = re.compile(r"^[A-Z]{2,6}$")  # "XLP", "TED": a disease or a study, not a drug
 
 
-def _joined_anywhere(sentence: str) -> bool:
-    """Say whether a joining word stands anywhere in the sentence: the drug may be in a combination."""
-    if _JOIN.search(sentence):
+def _combination_words(sentence: str) -> bool:
+    """Say whether the sentence may join the drug to another treatment (for a single-drug entry)."""
+    if _COMBINED.search(sentence):
         return True
-    for found in _WITH.finditer(sentence):
+    for found in _JOINED_TO.finditer(sentence):
         before, after = found.group(1).casefold(), found.group(2)
         if before in _WITH_WHOM or after.casefold() in _NOT_DRUGS or after[0].isdigit():
-            continue  # "patients with TED", "with no", "with placebo"
-        coded = any(ch.isdigit() for ch in after)
-        if coded or after[0].isupper() or _INN.search(after.casefold()):
+            continue  # "patients with TED", "with placebo"
+        if _SHORT_FORM.match(after):
+            continue  # "EPP and XLP": two diseases
+        if any(ch.isdigit() for ch in after) or after[0].isupper() or _INN.search(after.casefold()):
             return True
-    return False
-
-
-_LONGEST_NAME = 8  # words
-
-
-def _names_drug(sentence: str, drug: str, same_drug: SameDrug) -> bool:
-    """Say whether the sentence names the drug by ADR 0062's rule, and not in a combination it lacks."""
-    if not name_key(drug):
-        return False
-    if not _JOINED.search(drug) and _joined_anywhere(sentence):
-        return False  # possibly a combination the entry does not name: another programme (ADR 0062)
-    spans = list(_SPAN.finditer(sentence))
-    for i, first in enumerate(spans):
-        if first.group(0).startswith("("):
-            continue
-        for last in spans[i : i + _LONGEST_NAME]:
-            text = re.sub(r"['\u2019]s$", "", sentence[first.start() : last.end()].strip(_EDGES))
-            if drug_names_agree(text, drug, same_drug):
-                return True
     return False
 
 
@@ -543,11 +557,8 @@ def _dates_end(sentence: str) -> list[date]:
         month = 3 * int(m.group(1))
         ends.append(date(int(m.group(2)), month, calendar.monthrange(int(m.group(2)), month)[1]))
     for m in _HALF.finditer(sentence):
-        ends.append(
-            date(int(m.group(2)), 6, 30)
-            if m.group(1).casefold() == "first"
-            else date(int(m.group(2)), 12, 31)
-        )
+        first = m.group(1).casefold() == "first"
+        ends.append(date(int(m.group(2)), 6, 30) if first else date(int(m.group(2)), 12, 31))
     for m in _SHORT_HALF.finditer(sentence):
         year = int(m.group(2)) if len(m.group(2)) == 4 else 2000 + int(m.group(2))
         ends.append(date(year, 6, 30) if m.group(1) == "1" else date(year, 12, 31))
@@ -555,7 +566,7 @@ def _dates_end(sentence: str) -> list[date]:
     return ends
 
 
-# --- Indications: as written and as matched (ADR 0082), against what the sentence names ---
+# --- Indications: a disease the release names that may not be the entry's (a flag) ---
 
 _INDICATION_AT = re.compile(
     r"\b(?:in|for(?:\s+the\s+treatment\s+of)?)\s+(?:(?:adult|pediatric|paediatric|adolescent|elderly)\s+)?"
@@ -567,17 +578,13 @@ _INDICATION_STOP = re.compile(
     r"during|of|were|was|is|are|has|have)\b",
     _I,
 )
-_DISEASE_WORD = re.compile(
-    r"\b(?:diseases?|syndromes?|disorders?|cancers?|carcinomas?|tumou?rs?|lymphomas?|leuka?emias?|myelomas?|"
-    r"sarcomas?|melanomas?|gliomas?|gravis|sclerosis|arthritis|nephritis|nephropathy|hepatitis|dermatitis|"
-    r"colitis|fibrosis|failure|deficiency|dystrophy|atrophy|ataxia|ana?emia|porphyria|protoporphyria|lupus|"
-    r"psoriasis|asthma|diabetes|obesity|hypertension|hypertriglyceridemia|steatohepatitis|infections?|pain|"
-    r"epilepsy|seizures?|migraine|depression|schizophrenia|eczema|urticaria|neuropathy|myopathy|"
-    r"cardiomyopathy|myositis|vasculitis|thrombocytopenia|ha?emophilia|alopecia|vitiligo|keratitis|uveitis|"
-    r"retinopathy|degeneration|o?edema|pruritus)\b",
+# What follows "in" and is plainly not a disease: "in healthy volunteers", "in the trial", "in 2026".
+_NOT_DISEASE = re.compile(
+    r"^(?:the|a|an|its|our|their|this|that|these|each|both|all|healthy|patients?|participants?|subjects?|"
+    r"people|adults?|children|addition|line|order|total|part|cohort|phase|week|month|year|q[1-4]|\d|"
+    r"jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|combination|collaboration|partnership)",
     _I,
 )
-_DISEASE_SHORT = re.compile(r"^(?:[A-Z]{2,6}|Ig[A-Z]{1,3})$")  # "TED", "ALS", "MASH", "IgAN"
 _ALIAS = re.compile(r"^\s*\(([^()]{1,40})\)")
 _SHORTEST_KNOWN = 6  # letters: a known indication name shorter than this is too common a word to read
 
@@ -587,45 +594,49 @@ def _within(words: tuple[str, ...], part: tuple[str, ...]) -> bool:
     return bool(part) and any(words[i : i + len(part)] == part for i in range(len(words) - len(part) + 1))
 
 
-def _stated_indications(sentence: str, studies: frozenset[str]) -> list[tuple[tuple[str, ...], ...]]:
-    """Return each disease the sentence names after "in", "for" or "patients with", with its short form.
+def _initials(words: tuple[str, ...]) -> tuple[str, ...]:
+    """Return a disease's short form from its words: "thyroid eye disease" is ("ted",)."""
+    return ("".join(w[0] for w in words),) if len(words) > 1 else ()
 
-    A phrase counts as a disease only when it holds a disease word ("gravis", "disease", "cancer") or
-    is a short form in capitals ("TED"); "in healthy volunteers" and "in the Phase 2 trial" name none.
+
+def _stated_diseases(sentence: str, studies: frozenset[str]) -> list[tuple[tuple[str, ...], ...]]:
+    """Return each phrase the sentence names after "in", "for" or "patients with", with its short form.
+
+    Read broadly, since a person checks every candidate: anything but plainly not a disease.
     """
     found: list[tuple[tuple[str, ...], ...]] = []
     for at in _INDICATION_AT.finditer(sentence):
         rest = sentence[at.end() :]
         stop = _INDICATION_STOP.search(rest)
         phrase = (rest[: stop.start()] if stop else rest)[:80].strip()
-        if not phrase:
-            continue
-        short = _DISEASE_SHORT.match(phrase) is not None and name_key(phrase) not in studies
-        if not (_DISEASE_WORD.search(phrase) or short):
+        if not phrase or _NOT_DISEASE.match(phrase) or name_key(phrase) in studies:
             continue
         alias = _ALIAS.match(rest[stop.start() :]) if stop else None
         found.append((normal_words(phrase), *((normal_words(alias.group(1)),) if alias else ())))
     return found
 
 
-def _indication_agrees(event: Event, sentence: str) -> bool:
-    """Say whether every disease the sentence names is the entry's, as written or as matched.
+def _same_disease(forms: Sequence[tuple[str, ...]], mine: Sequence[tuple[str, ...]]) -> bool:
+    """Say whether a named disease is the entry's: one holding the other, or one the other's short form."""
+    for form in forms:
+        for own in mine:
+            if _within(form, own) or _within(own, form) or form == _initials(own) or own == _initials(form):
+                return True
+    return False
 
-    An entry that states no indication agrees with any (ADR 0082: one side none). A sentence that
-    names none agrees too. A known indication named anywhere in the sentence counts as named.
-    """
+
+def _another_disease(event: Event, sentence: str) -> bool:
+    """Say whether the release names a disease that may not be the entry's, as written or as matched."""
     mine = [w for w in (normal_words(event.indication), normal_words(event.indication_matched)) if w]
     if not mine:
-        return True
-    named = _stated_indications(sentence, event.studies)
+        return False  # the entry states none: one side none (ADR 0082)
+    named = _stated_diseases(sentence, event.studies)
     words = normal_words(sentence)
     for known in event.known_indications:
         known_words = normal_words(known)
         if sum(len(w) for w in known_words) >= _SHORTEST_KNOWN and _within(words, known_words):
             named.append((known_words,))
-    return all(
-        any(_within(form, own) or _within(own, form) for form in forms for own in mine) for forms in named
-    )
+    return not all(_same_disease(forms, mine) for forms in named)
 
 
 # --- The test of one sentence against one open entry ---
@@ -638,10 +649,10 @@ class Event:
     catalyst_type: str
     drug: str  # as the claim that created the entry names it; empty when none
     studies: frozenset[str]  # its trials' study names and the studies its title and quote name, as keys
-    marks: frozenset[str]  # what its title and quote say of phase, stage, part, cohort, application, region
+    marks: frozenset[str]  # what its title and quote say of phase, stage, part, time point, application ...
     venues: frozenset[str]  # for a presentation, the meetings its quotes name
     source: date  # when the source of its current window was published, New York date
-    indication: str = ""  # as its creating claim states it; empty when none (Opus review of PR #200, 1)
+    indication: str = ""  # as its creating claim states it; empty when none
     indication_matched: str = ""  # the name of the indication record it is matched to; empty when none
     known_indications: frozenset[str] = frozenset()  # every indication record's name, to spot another one
 
@@ -650,58 +661,63 @@ def _never(_a: str, _b: str) -> bool:
     return False
 
 
-def _fits(event: Event, sentence: str, same_drug: SameDrug) -> bool:
-    """Say whether a sentence that says an event of the entry's type happened is about this entry."""
-    if not _names_drug(sentence, event.drug, same_drug):
-        return False
+def _study_findings(event: Event, sentence: str, same_drug: SameDrug) -> list[str] | None:
+    """Return None for another study both name, else the flags: a study named on one side only."""
     named = _named_studies(sentence, event.studies, event.drug, same_drug)
-    if named != (named & event.studies) or bool(event.studies) != bool(named):
-        return False  # another study, or one named on one side only: another event, or unsure
-    if not _marks_agree(event.marks, event_marks(sentence)):
-        return False
-    if not _indication_agrees(event, sentence):
-        return False  # another disease: another event of the drug
-    if event.catalyst_type == CONFERENCE and (len(event.venues) != 1 or venues(sentence) != event.venues):
-        return False
-    return not any(end < event.source for end in _dates_end(sentence))
+    if event.studies and named and not named & event.studies:
+        return None
+    if extra := sorted(named - event.studies):
+        return [f"the release names a study the entry does not: {', '.join(extra)}"]
+    return ["the release does not name the entry's study"] if event.studies and not named else []
+
+
+def _meeting_findings(event: Event, sentence: str) -> list[str] | None:
+    """For a presentation: None for another meeting both name, else a flag when either names none."""
+    if event.catalyst_type != CONFERENCE:
+        return []
+    named = venues(sentence)
+    if event.venues and named and not named & event.venues:
+        return None
+    return [] if event.venues and named else ["the meeting is named on one side only, or on neither"]
+
+
+def _judge(event: Event, sentence: str, same_drug: SameDrug) -> list[str] | None:
+    """Return the flags for a past-tense sentence of the entry's type, or None when it is no candidate.
+
+    No candidate: the drug is not named, or the sentence plainly contradicts the entry (another
+    study both name, another value of a mark both state, another region the entry states, another
+    meeting both name, a date before the entry's source).
+    """
+    if not _names_drug(sentence, event.drug, same_drug):
+        return None
+    if any(end < event.source for end in _dates_end(sentence)):
+        return None
+    study_flags = _study_findings(event, sentence, same_drug)
+    contradicts, mark_flags = _mark_findings(event.marks, event_marks(sentence))
+    meeting_flags = _meeting_findings(event, sentence)
+    if study_flags is None or contradicts or meeting_flags is None:
+        return None
+    flags = [*study_flags, *mark_flags, *meeting_flags]
+    if not _JOINED.search(event.drug) and _combination_words(sentence):
+        flags.append("the release may give the drug with another treatment")
+    if _another_disease(event, sentence):
+        flags.append("the release may name another disease")
+    return flags
+
+
+def candidate_flags(event: Event, text: str, same_drug: SameDrug = _never) -> list[list[str]]:
+    """Return the flags of each candidate sentence of `text` for this entry; empty when there is none."""
+    found: list[list[str]] = []
+    for statement in happened_sentences(text, event.catalyst_type):
+        flags = _judge(event, statement.sentence, same_drug)
+        if flags is not None:
+            found.append(flags)
+    return found
 
 
 def sentence_matches(event: Event, text: str, same_drug: SameDrug = _never) -> bool:
-    """Say whether any sentence of `text` says that this entry's event happened (see the module text)."""
-    return any(_fits(event, s.sentence, same_drug) for s in happened_sentences(text, event.catalyst_type))
-
-
-# --- The hold: an older release of a happened event never brings it back ---
-
-
-def _outside(facts: frozenset[str], text: str) -> bool:
-    """Say whether the claim names something outside the happened event.
-
-    That is another value of a mark the event states, another study when the event names one, or
-    another meeting when it names one.
-    """
-    marks = {f.removeprefix("mark:") for f in facts if f.startswith("mark:")}
-    studies = frozenset(f.removeprefix("study:") for f in facts if f.startswith("study:"))
-    meetings = {f.removeprefix("venue:") for f in facts if f.startswith("venue:")}
-    drug = next((f.removeprefix("drug:") for f in facts if f.startswith("drug:")), "")
-    stated = event_marks(text)
-    for kind in {m.split(":", 1)[0] for m in marks}:
-        if {m for m in stated if m.startswith(f"{kind}:")} - marks:
-            return True
-    if studies and _named_studies(text, studies, drug, _never) - studies:
-        return True
-    return bool(meetings and venues(text) - meetings)
-
-
-def held_by_happened(candidates: Iterable[LiveCatalyst], text: str) -> bool:
-    """Say whether a claim about a happened event is held (ADR 0084): by default, yes.
-
-    `candidates` are the happened events of the claim's company, type, drugs and trials whose
-    release is no older than the claim's source (`LiveIndex.happened_before`); `text` is the claim's
-    quote and its proposed title. It goes through only when, for every candidate, it names something
-    outside that event.
-    """
-    return any(not _outside(c.facts, text) for c in candidates)
+    """Say whether a sentence of `text` is a candidate for this entry with no flag at all."""
+    return any(not flags for flags in candidate_flags(event, text, same_drug))
 
 
 # --- On the database ---
@@ -712,38 +728,54 @@ class _Open:
     live: LiveCatalyst
     event: Event
     kind: str  # the type, or `interim_data` for a topline readout of interim data
+    claims: tuple[UUID, ...]  # the extractor claims its history cites, oldest first
 
 
 @dataclass(frozen=True)
-class Resolution:
-    """One open entry a stored release says happened, and the sentence that says so."""
+class Candidate:
+    """One open entry, and a sentence of a later stored release that may say its event happened."""
 
     entry: _Open
     document: Any  # its stored release
-    statement: Statement  # placed in the stored copy's text, as every claim's quote is
-    marks: frozenset[str]
+    statement: Statement  # placed in the stored copy's text, word for word
+    flags: tuple[str, ...]
 
     @property
     def kind(self) -> str:
-        """The entry's kind of event, as the dry run counts it."""
+        """The entry's kind of event, as the report counts it."""
         return self.entry.kind
 
 
 @dataclass(frozen=True)
 class Sweep:
-    """What one pass found: how many open entries it read, and those it resolves."""
+    """What one pass found: how many open entries it read, and the candidates."""
 
     read: int
-    found: list[Resolution]
+    found: list[Candidate] = field(default_factory=list[Candidate])
 
     def counts(self) -> dict[str, Any]:
         """Return the counts by kind of event; no names or quotes."""
-        by_kind = Counter(r.kind for r in self.found)
+        entries: dict[str, set[UUID]] = defaultdict(set)
+        clean: set[UUID] = set()
+        for c in self.found:
+            entries[c.kind].add(c.entry.live.row.id)
+            if not c.flags:
+                clean.add(c.entry.live.row.id)
         return {
             "open_entries_read": self.read,
-            "would_resolve": dict(sorted(by_kind.items())),
-            "total": len(self.found),
+            "entries_with_candidates": dict(sorted((k, len(v)) for k, v in entries.items())),
+            "entries_total": sum(len(v) for v in entries.values()),
+            "entries_with_an_unflagged_sentence": len(clean),
+            "candidate_sentences": len(self.found),
+            "flags": dict(sorted(Counter(_flag_kind(f) for c in self.found for f in c.flags).items())),
         }
+
+
+def _flag_kind(flag: str) -> str:
+    """Return a flag without its names, for counting: no names leave the job in plain text."""
+    if flag.startswith(("the release names ", "the entry names ")) and "; the " in flag:
+        return "a mark is named on one side only"
+    return flag.split(":")[0]
 
 
 @dataclass
@@ -754,18 +786,21 @@ class _Facts:
     quotes: defaultdict[UUID, list[str]]
     studies: defaultdict[UUID, set[str]]
     indication: dict[UUID, str]  # as the creating claim states it
+    claims: defaultdict[UUID, list[UUID]]
 
 
 def _facts(session: Session, ids: Sequence[UUID]) -> _Facts:
     change, claim = TABLES[CatalystChange], TABLES[Claim]
-    facts = _Facts({}, {}, {}, defaultdict(list), defaultdict(set), {})
+    facts = _Facts({}, {}, {}, defaultdict(list), defaultdict(set), {}, defaultdict(list))
     rows = session.execute(
-        select(change.c.catalyst_id, change.c.field, claim.c.value, claim.c.quote)
+        select(change.c.catalyst_id, change.c.field, change.c.claim_id, claim.c.value, claim.c.quote)
         .join(claim, claim.c.id == change.c.claim_id)
         .where(change.c.catalyst_id.in_(ids), claim.c.agent == ROLE)
         .order_by(change.c.learned_at, change.c.id)
     )
     for row in rows:
+        if row.claim_id not in facts.claims[row.catalyst_id]:
+            facts.claims[row.catalyst_id].append(row.claim_id)
         if row.quote not in facts.quotes[row.catalyst_id]:
             facts.quotes[row.catalyst_id].append(row.quote)
         if row.field == CatalystField.TITLE.value:  # set once, by the claim that created it
@@ -786,9 +821,6 @@ def _facts(session: Session, ids: Sequence[UUID]) -> _Facts:
     return facts
 
 
-_STARTS = re.compile(r"\b(?:initiat\w*|begin\w*|began|start\w*|commenc\w*)\b", _I)
-
-
 def _open_entries(session: Session) -> list[_Open]:
     """Every open entry of the six types, with a drug and its creating claim, as this rule reads it."""
     live = [
@@ -798,19 +830,15 @@ def _open_entries(session: Session) -> list[_Open]:
         return []
     facts = _facts(session, [c.row.id for c in live])
     table = TABLES[Indication]
-    indications: dict[UUID, str] = {
-        row.id: row.name for row in session.execute(select(table.c.id, table.c.name))
-    }
-    known = frozenset(indications.values())
+    names: dict[UUID, str] = {row.id: row.name for row in session.execute(select(table.c.id, table.c.name))}
+    known = frozenset(names.values())
     entries: list[_Open] = []
     for c in live:
         catalyst_id = c.row.id
         drug, title = facts.drug.get(catalyst_id, ""), facts.title.get(catalyst_id, "")
         creating = facts.creating.get(catalyst_id)
         if creating is None or not name_key(drug):
-            continue  # not created by an extractor claim, or no drug: never resolved
-        if c.key.catalyst_type == SUBMISSION and _STARTS.search(f"{title}\n{creating}"):
-            continue  # the start of a (rolling) submission: a completion sentence is not its event
+            continue  # not created by an extractor claim, or no drug
         own = f"{title}\n{creating}"
         studies = frozenset(facts.studies[catalyst_id]) | frozenset(
             key for key, name in _studies(own).items() if not drug_names_agree(name, drug)
@@ -825,11 +853,11 @@ def _open_entries(session: Session) -> list[_Open]:
             venues=meetings,
             source=c.source.published_at.astimezone(NEW_YORK).date(),
             indication=facts.indication.get(catalyst_id, ""),
-            indication_matched=indications.get(c.row.indication_id, "") if c.row.indication_id else "",
+            indication_matched=names.get(c.row.indication_id, "") if c.row.indication_id else "",
             known_indications=known,
         )
         kind = INTERIM if c.key.catalyst_type == TOPLINE and "stage:interim" in marks else c.key.catalyst_type
-        entries.append(_Open(c, event, kind))
+        entries.append(_Open(c, event, kind, tuple(facts.claims[catalyst_id])))
     return entries
 
 
@@ -865,7 +893,7 @@ def _copy(store: SnapshotStore, row: Any) -> tuple[str, str] | None:
         content = store.get(row.snapshot_key)
         visible, text = visible_text(content, row.content_type), document_text(content, row.content_type)
     except (SnapshotStoreError, ValueError):
-        return None  # an unreadable copy resolves nothing; the snapshot checks report it
+        return None  # an unreadable copy gives no candidate; the snapshot checks report it
     boilerplate = _BOILERPLATE.search(visible)
     return (visible[: boilerplate.start()] if boilerplate else visible), text
 
@@ -884,11 +912,30 @@ def _placed(copy: tuple[str, str], catalyst_type: str) -> list[Statement]:
     return placed
 
 
+def _read_release(
+    row: Any,
+    copy: tuple[str, str],
+    waiting: Sequence[_Open],
+    same_drug: SameDrug,
+    found: defaultdict[UUID, list[Candidate]],
+) -> None:
+    """Add each candidate sentence of one release for the entries waiting on it."""
+    for catalyst_type in sorted({e.live.key.catalyst_type for e in waiting}):
+        for statement in _placed(copy, catalyst_type):
+            for entry in waiting:
+                full = len(found[entry.live.row.id]) >= SENTENCES_PER_ENTRY
+                if entry.live.key.catalyst_type != catalyst_type or full:
+                    continue
+                flags = _judge(entry.event, statement.sentence, same_drug)
+                if flags is not None:
+                    found[entry.live.row.id].append(Candidate(entry, row, statement, tuple(flags)))
+
+
 def find_happened(session: Session, store: SnapshotStore) -> Sweep:
-    """Find every open entry a later stored release of its company says happened; write nothing."""
+    """List every open entry a later stored release of its company may say happened; write nothing."""
     entries = _open_entries(session)
     if not entries:
-        return Sweep(0, [])
+        return Sweep(0)
     by_company: defaultdict[UUID, list[_Open]] = defaultdict(list)
     for entry in entries:
         by_company[entry.live.key.company_id].append(entry)
@@ -898,12 +945,13 @@ def find_happened(session: Session, store: SnapshotStore) -> Sweep:
     references = load_reference_data(session)
     rules: dict[UUID, Callable[[str, str], bool]] = {c: same_drug_rule(references, c) for c in by_company}
     copies: dict[UUID, tuple[str, str] | None] = {}
-    done: dict[UUID, Resolution] = {}
+    found: defaultdict[UUID, list[Candidate]] = defaultdict(list)
     for row in _documents(session, earliest):
         waiting = [
             e
             for e in by_company[row.company_id]
-            if e.live.row.id not in done and row.published_at > e.live.source.published_at
+            if len(found[e.live.row.id]) < SENTENCES_PER_ENTRY
+            and row.published_at > e.live.source.published_at
         ]
         if not waiting:
             continue
@@ -912,136 +960,38 @@ def find_happened(session: Session, store: SnapshotStore) -> Sweep:
         copy = copies[row.id]
         if copy is None:
             continue
-        same_drug = rules[row.company_id]
-        for catalyst_type in sorted({e.live.key.catalyst_type for e in waiting}):
-            of_type = [e for e in waiting if e.live.key.catalyst_type == catalyst_type]
-            for statement in _placed(copy, catalyst_type):
-                fit = [
-                    e
-                    for e in of_type
-                    if e.live.row.id not in done and _fits(e.event, statement.sentence, same_drug)
-                ]
-                if len(fit) != 1:
-                    continue  # no entry, or two this sentence fits alike: unsure
-                entry = fit[0]
-                done[entry.live.row.id] = Resolution(entry, row, statement, event_marks(statement.sentence))
-    return Sweep(len(entries), sorted(done.values(), key=lambda r: (r.kind, str(r.entry.live.row.id))))
+        _read_release(row, copy, waiting, rules[row.company_id], found)
+    listed = [c for group in found.values() for c in group]
+    return Sweep(len(entries), sorted(listed, key=lambda c: (c.kind, len(c.flags), str(c.entry.live.row.id))))
 
 
-def _resolve(session: Session, found: Resolution, at: datetime) -> None:
-    live, event, row = found.entry.live, found.entry.event, found.document
-    value: dict[str, JsonValue] = {
-        "status": CatalystStatus.RESOLVED.value,
-        "event": "event_happened",
-        "kind": found.kind,
-        "catalyst_type": event.catalyst_type,
-        "drug": event.drug,
-        # What the event names, so the writer holds an older claim naming only these (ADR 0084).
-        "marks": list[JsonValue](sorted(event.marks | found.marks)),
-        "studies": list[JsonValue](sorted(event.studies)),
-        "venues": list[JsonValue](sorted(event.venues)),
-        "document_type": str(row.document_type),
-        "text_version": TEXT_VERSION,
-        "rule_version": RULE_VERSION,
-    }
-    claim = Claim(
-        source_document_id=row.id,
-        subject_type=ClaimSubject.CATALYST,
-        subject_id=live.row.id,
-        field=f"{FIELD_PREFIX}{live.row.id}",
-        value=value,
-        quote=found.statement.sentence,
-        quote_start=found.statement.start,
-        quote_end=found.statement.end,
-        agent=EVENT_RESOLVER,
-        prompt_id=PROMPT_ID,
-        prompt_version=RULE_VERSION,
-        provider=PROVIDER,
-        model=MODEL,
-        extracted_at=at,
-    )
-    table = TABLES[Claim]
-    session.execute(insert(table).values(**claim.model_dump()).on_conflict_do_nothing())
-    claim_id = session.execute(
-        select(table.c.id).where(
-            table.c.source_document_id == claim.source_document_id,
-            table.c.field == claim.field,
-            table.c.quote_start == claim.quote_start,
-            table.c.quote_end == claim.quote_end,
-            table.c.agent == claim.agent,
-            table.c.prompt_id == claim.prompt_id,
-            table.c.prompt_version == claim.prompt_version,
-            table.c.model == claim.model,
-        )
-    ).scalar_one()
-    change = CatalystChange(
-        catalyst_id=live.row.id,
-        field=CatalystField.STATUS,
-        old_value=live.row.status.value,
-        new_value=CatalystStatus.RESOLVED.value,
-        claim_id=claim_id,
-        learned_at=max(at, live.last_learned + timedelta(microseconds=1)),
-    )
-    catalyst = TABLES[Catalyst]
-    session.execute(
-        update(catalyst)
-        .where(catalyst.c.id == live.row.id, catalyst.c.status.in_(OPEN))
-        .values(status=CatalystStatus.RESOLVED.value)
-    )
-    session.execute(insert(TABLES[CatalystChange]).values(**change.model_dump()))
-    log_event(
-        _log,
-        "event_happened",
-        catalyst_id=str(live.row.id),
-        claim_id=str(claim_id),
-        source_document_id=str(row.id),
-        kind=found.kind,
-    )
+def candidate_rows(session: Session, sweep: Sweep) -> list[dict[str, JsonValue]]:
+    """Return every candidate as a row a person reads: the entry, its claims, the sentence, the release.
 
-
-def resolve_happened(session: Session, store: SnapshotStore, at: datetime) -> int:
-    """Resolve every open entry a later stored release of its company says happened; return how many.
-
-    Runs inside the writer's transaction and lock, beside `close_deals`.
+    These name companies and quote releases: they leave a job only sealed (ADR 0034). A confirmed
+    candidate goes on the reviewed withdrawal list by its claim IDs (ADR 0070).
     """
-    sweep = find_happened(session, store)
-    for found in sweep.found:
-        _resolve(session, found, at)
-    return len(sweep.found)
-
-
-def sample_rows(session: Session, sweep: Sweep, size: int = SAMPLE_SIZE) -> list[dict[str, JsonValue]]:
-    """Return up to `size` of the entries a sweep would resolve, taken in turn from each kind, with quotes.
-
-    These name companies and quote releases: they leave a job only sealed (ADR 0034).
-    """
-    by_kind: defaultdict[str, list[Resolution]] = defaultdict(list)
-    for found in sweep.found:
-        by_kind[found.kind].append(found)
-    chosen: list[Resolution] = []
-    while len(chosen) < size and any(by_kind.values()):
-        for kind in sorted(by_kind):
-            if by_kind[kind] and len(chosen) < size:
-                chosen.append(by_kind[kind].pop(0))
-    companies = {r.entry.live.key.company_id for r in chosen}
     company = TABLES[Company]
+    ids = {c.entry.live.key.company_id for c in sweep.found}
     names: dict[UUID, str] = {
         row.id: row.display_name or row.name
         for row in session.execute(
-            select(company.c.id, company.c.name, company.c.display_name).where(company.c.id.in_(companies))
+            select(company.c.id, company.c.name, company.c.display_name).where(company.c.id.in_(ids))
         )
     }
     return [
         {
-            "catalyst_id": str(r.entry.live.row.id),
-            "kind": r.kind,
-            "company": names.get(r.entry.live.key.company_id, ""),
-            "title": r.entry.live.row.title,
-            "window": f"{r.entry.live.row.window_start} to {r.entry.live.row.window_end}",
-            "window_source_published": r.entry.live.source.published_at.isoformat(),
-            "quote": r.statement.sentence,
-            "document_url": str(r.document.url),
-            "document_published": r.document.published_at.isoformat(),
+            "catalyst_id": str(c.entry.live.row.id),
+            "kind": c.kind,
+            "company": names.get(c.entry.live.key.company_id, ""),
+            "title": c.entry.live.row.title,
+            "window": f"{c.entry.live.row.window_start} to {c.entry.live.row.window_end}",
+            "window_source_published": c.entry.live.source.published_at.isoformat(),
+            "claim_ids": [str(claim) for claim in c.entry.claims],
+            "quote": c.statement.sentence,
+            "document_url": str(c.document.url),
+            "document_published": c.document.published_at.isoformat(),
+            "flags": list[JsonValue](c.flags),
         }
-        for r in chosen
+        for c in sweep.found
     ]

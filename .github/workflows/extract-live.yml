@@ -15,6 +15,9 @@ name: Extract catalysts (live)
 # - estimates-sample: the estimated-dates job (ADR 0067) as a dry run on the live database, in a
 #   read-only transaction: it writes nothing. The counts go to the job summary; up to 50 sample
 #   rows leave the job only sealed to public_key, exactly as the export does. Without a key, it stops.
+# - sweep-happened: lists open entries whose event a later company release may say happened, for a
+#   person to check before a reviewed withdrawal (ADR 0084). Read-only; writes nothing. The counts go
+#   to the job summary; the candidates leave the job only sealed to public_key. Without a key, it stops.
 # Extract and export first bring the live database up to date, so the checks' tables exist.
 # Started by hand from the Actions tab or by the coding session, and on a weekday schedule (ADR 0051); costs a few cents per
 # release, inside the daily cap of the role that runs (extractor or verifier; config/models.toml).
@@ -31,9 +34,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "extract (newest press releases), evaluate (score on the gold set), export (published and held catalysts to JSON), or estimates-sample (what estimated dates would publish; writes nothing)"
+        description: "extract (newest press releases), evaluate (score on the gold set), export (published and held catalysts to JSON), estimates-sample (what estimated dates would publish; writes nothing), or sweep-happened (entries whose event may have happened, for review; writes nothing)"
         type: choice
-        options: [extract, evaluate, export, estimates-sample]
+        options: [extract, evaluate, export, estimates-sample, sweep-happened]
         default: extract
       limit:
         description: "Most press releases to read in this run"
@@ -46,7 +49,7 @@ on:
         options: [extract_catalysts, verify_catalysts, indicate_catalysts, check_indication]
         default: extract_catalysts
       public_key:
-        description: "export and estimates-sample (required) or extract (optional): the one-line public key from `catalyst seal-keygen`; files are printed only sealed to it"
+        description: "export, estimates-sample and sweep-happened (required) or extract (optional): the one-line public key from `catalyst seal-keygen`; files are printed only sealed to it"
         type: string
         required: false
         default: ""
@@ -171,6 +174,34 @@ jobs:
           uv run catalyst seal --to "$PUBLIC_KEY" --in "$RUNNER_TEMP/estimates-sample.json" > "$RUNNER_TEMP/estimates-sample.sealed"
           echo "::group::Sample rows (sealed)"
           cat "$RUNNER_TEMP/estimates-sample.sealed"
+          echo "::endgroup::"
+
+      # Free: no model call, and nothing written: a read-only transaction (ADR 0084).
+      - name: List events that may already have happened, writing nothing
+        if: ${{ inputs.mode == 'sweep-happened' }}
+        timeout-minutes: 30
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          PUBLIC_KEY: ${{ inputs.public_key }}
+        run: |
+          set -euo pipefail
+          # The candidates name companies and quote releases, and the log is public: they leave only sealed.
+          if [ -z "$PUBLIC_KEY" ]; then
+            echo "No public key was given, so nothing was run. Ask the coding session for one (catalyst seal-keygen)." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          uv run catalyst sweep-happened --snapshot-store supabase \
+            --out "$RUNNER_TEMP/happened.json" > "$RUNNER_TEMP/happened-counts.json"
+          { echo "## Events that may already have happened: candidates for review (nothing was written)"; echo '```json'
+            cat "$RUNNER_TEMP/happened-counts.json"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          # Seal first, print after: a refused key prints nothing of the file.
+          uv run catalyst seal --to "$PUBLIC_KEY" --in "$RUNNER_TEMP/happened.json" > "$RUNNER_TEMP/happened.sealed"
+          echo "::group::Candidates (sealed)"
+          cat "$RUNNER_TEMP/happened.sealed"
           echo "::endgroup::"
 
       # Free: no model call. Runs even when the extraction failed, so the failure is reported.

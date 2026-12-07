@@ -75,8 +75,7 @@ from catalyst.outreach.digest import (
     render_page,
 )
 from catalyst.publish.estimates import SAMPLE_ROWS, preview_estimates, publish_estimates
-from catalyst.publish.happened import SAMPLE_SIZE as HAPPENED_SAMPLE
-from catalyst.publish.happened import find_happened, sample_rows
+from catalyst.publish.happened import candidate_rows, find_happened
 from catalyst.publish.indication import publish_indications
 from catalyst.publish.run import decide_claims
 from catalyst.publish.sanity import check_safe_to_write
@@ -289,27 +288,20 @@ def _parser() -> argparse.ArgumentParser:
     sweep = commands.add_parser(
         "sweep-happened",
         help=(
-            "Preview which open entries a later company release says already happened (ADR 0084): "
-            "counts by kind, and a sample sealed to a public line (read-only; free; no model calls). "
-            "The live sweep runs in publish-claims."
+            "List open entries whose event a later company release may say happened, for a person to "
+            "check before a reviewed withdrawal (ADR 0084). Read-only; free; no model calls; never writes."
         ),
     )
     _store_arguments(sweep)
     sweep.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Required: read in a read-only transaction, write nothing, and print the counts.",
+        "--out",
+        type=Path,
+        help="Write every candidate here (JSON: entry, claim IDs, company, sentence, link); keep it private.",
     )
     sweep.add_argument(
         "--seal-to",
         dest="public",
-        help="Also print a sample of the entries, with their quotes, sealed to this line from seal-keygen.",
-    )
-    sweep.add_argument(
-        "--sample",
-        type=int,
-        default=HAPPENED_SAMPLE,
-        help=f"With --seal-to: how many entries the sample holds, by kind (default {HAPPENED_SAMPLE})",
+        help="Also print every candidate sealed to this one-line public key from seal-keygen.",
     )
     commands.add_parser(
         "resolve-claims", help="Match the names in extracted claims to companies, drugs, and trials (free)."
@@ -1244,17 +1236,12 @@ def _publish_estimates(args: argparse.Namespace) -> int:
 
 
 def _sweep_happened(args: argparse.Namespace) -> int:
-    """Print what the happened-events sweep would resolve (ADR 0084); names and quotes only sealed."""
-    if not args.dry_run:
-        print(
-            "Nothing done: sweep-happened only previews (--dry-run); the live sweep runs in publish-claims.",
-            file=sys.stderr,
-        )
-        return 2
-    if args.sample <= 0:
-        print("--sample must be more than 0.", file=sys.stderr)
-        return 2
+    """Print the candidate counts (ADR 0084); the candidates leave only in a private file or sealed."""
+    out: Path | None = args.out
     public: str | None = args.public
+    if out is not None and out.exists():
+        print(f"Nothing read: {out} already exists.", file=sys.stderr)
+        return 1
     if public is not None:
         try:
             load_public_line(public)
@@ -1271,24 +1258,32 @@ def _sweep_happened(args: argparse.Namespace) -> int:
     try:
         with read_session(sessionmaker(engine)) as session:
             sweep = find_happened(session, store)
-            rows = sample_rows(session, sweep, args.sample) if public is not None else []
+            rows = candidate_rows(session, sweep)
     except OperationalError:
         print("Nothing read: cannot reach the database. Is it running? See README.", file=sys.stderr)
         return 1
     finally:
         engine.dispose()
+    note = (
+        "Candidates only: a person checks each one; a confirmed one goes on config/claim_withdrawals.toml "
+        "by its claim IDs (ADR 0070, ADR 0084)."
+    )
+    document = json.dumps({"note": note, "rows": rows}, indent=2)
+    if out is not None:
+        try:
+            with out.open("x", encoding="utf-8") as stream:
+                stream.write(document)
+        except FileExistsError:
+            print(f"Nothing written: {out} already exists.", file=sys.stderr)
+            return 1
     print(json.dumps(sweep.counts(), indent=2))  # counts only: the rows name companies and quote releases
-    if public is None:
+    if public is not None:
+        print(seal(document.encode(), public), end="")
+    elif out is None:
         print(
-            "No sample printed: pass --seal-to with a public line; the rows leave only sealed.",
+            "No candidates printed: pass --seal-to with a public line, or --out for a private file.",
             file=sys.stderr,
         )
-        return 0
-    total = len(sweep.found)
-    note = (
-        f"Up to {args.sample} of the {total} entries the sweep would resolve, taken in turn from each kind."
-    )
-    print(seal(json.dumps({"note": note, "rows": rows}, indent=2).encode(), public), end="")
     return 0
 
 

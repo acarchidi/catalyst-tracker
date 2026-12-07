@@ -78,7 +78,6 @@ __all__ = [
     "deal_names",
     "names_in",
     "reports_completion_item",
-    "sentence_spans",
 ]
 
 RULE_VERSION = "1.1.0"
@@ -166,11 +165,6 @@ def _sentences(text: str) -> Iterable[tuple[int, int]]:
             yield start, line.start() + end.end()
             start = line.start() + end.end()
         yield start, line.end()
-
-
-def sentence_spans(text: str) -> list[tuple[int, int]]:
-    """Return each sentence's span, as this rule cuts sentences; ADR 0084 reads sentences the same way."""
-    return list(_sentences(text))
 
 
 def _earlier_year(text: str, year: int | None, *, anywhere: bool) -> bool:

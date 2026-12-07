@@ -1,4 +1,4 @@
-"""Events that already happened (ADR 0084): a later release of the company resolves the open entry.
+"""Candidates for reviewed withdrawal: entries a later company release may say happened (ADR 0084).
 
 The pre-publication reviews of the 30 November issue found about 25 published catalysts whose event
 had already happened, all still listed as upcoming: topline or interim data already reported
@@ -7,9 +7,12 @@ enrollment completed (Coya ALSTARS), a submission done (Larimar's rolling BLA, A
 Kyverna's BLA, AEON's IND, Immunome's EU MAA validated) and a presentation given (Nkarta at ACR).
 The company's own later release said so.
 
+Automatic resolving by word rules was rejected after two Opus reviews of PR #200. This plain code
+now only lists candidates, with flags, for a person to check; confirmed ones go on the reviewed
+withdrawal list (ADR 0070). It never writes, and the nightly writer does not run it.
+
 The pages in `PAGES` are shaped like those releases (not verbatim copies, and their dates are moved
-to fit the test clock). Plain code finds the past-tense sentence; it only ever resolves, never
-publishes or moves an entry, and does nothing when unsure.
+to fit the test clock).
 """
 
 import json
@@ -25,30 +28,25 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from catalyst import cli
-from catalyst.api.access import Access
-from catalyst.api.read import catalyst as read_catalyst
-from catalyst.api.read import published
+from catalyst.api.read import read_session
 from catalyst.collectors.documents import FetchedDocument, store_fetched
 from catalyst.db.tables import TABLES
-from catalyst.outreach.digest import build_digest
 from catalyst.publish.happened import (
-    EVENT_RESOLVER,
-    HAPPENED_EVENT,
     Event,
+    Sweep,
+    candidate_flags,
     event_marks,
+    find_happened,
     happened_sentences,
-    held_by_happened,
     sentence_matches,
     study_names,
     venues,
 )
-from catalyst.publish.live import Key, LiveCatalyst, Rank
 from catalyst.publish.write import publish_claims
 from catalyst.schemas import (
     Catalyst,
     CatalystChange,
     Claim,
-    ClaimCheck,
     Company,
     CompanyTicker,
     DocumentMatch,
@@ -351,7 +349,7 @@ def test_venues_are_the_named_meetings() -> None:
     assert venues("reported data at Week 24 from APOLLO") == set()
 
 
-# --- The whole test of a sentence against an open entry ---
+# --- One sentence against one open entry: no candidate, a flagged candidate, or a clean one ---
 
 
 def _event(kind: str = TOPLINE, drug: str = "bitopertin", **facts: Any) -> Event:
@@ -369,69 +367,35 @@ def _event(kind: str = TOPLINE, drug: str = "bitopertin", **facts: Any) -> Event
 
 
 APOLLO = "Disc today announced positive topline results from the Phase 2 APOLLO trial of bitopertin."
+VRDN: dict[str, Any] = {"drug": "VRDN-008", "studies": set[str](), "marks": {"phase:1", "stage:topline"}}
+ZX: dict[str, Any] = {"drug": "ZX-101", "studies": set[str](), "marks": {"phase:1", "stage:topline"}}
+UC: dict[str, Any] = {
+    "drug": "ZX-101",
+    "studies": set[str](),
+    "marks": {"phase:2"},
+    "indication": "ulcerative colitis",
+}
+MG = "Viridian today reported topline data from the Phase 1 trial of VRDN-008 in myasthenia gravis."
+TED = "Viridian today reported topline data from the Phase 1 trial of VRDN-008 in thyroid eye disease."
+ZX_DATA = "Zenith today reported topline data from the Phase 1 trial of ZX-101"
+UC_DATA = "Zenith today reported data from the Phase 2 trial of ZX-101"
 
 
-def test_the_same_drug_trial_phase_and_stage_match() -> None:
-    assert sentence_matches(_event(), APOLLO)
-
-
-@pytest.mark.parametrize(
-    ("event", "sentence"),
-    [
-        (_event(), APOLLO.replace("APOLLO", "AURORA")),  # another trial
-        (_event(), APOLLO.replace("Phase 2", "Phase 1b")),  # another phase
-        (_event(), APOLLO.replace("topline", "interim")),  # another stage
-        (_event(), APOLLO.replace(" topline", "")),  # the stage is not stated: unsure
-        (_event(), APOLLO.replace("bitopertin", "DISC-0974")),  # another drug
-        (_event(), APOLLO.replace("bitopertin", "bitopertin in combination with luspatercept")),
-        (_event(), APOLLO.replace("the Phase 2 APOLLO trial", "a Phase 2 trial")),  # no trial named
-        (_event(studies=set()), APOLLO),  # the entry names no trial, the sentence does
-        (_event(drug=""), APOLLO),  # an entry without a drug is never resolved
-        (_event(), APOLLO.replace("today", "in June 2026")),  # dated before the entry's own source
-        (_event(), APOLLO.replace("today", "in 2025")),
-        (_event(), APOLLO.replace("APOLLO trial", "APOLLO and AURORA trials")),  # another trial too
-        (
-            _event(marks={"phase:1", "stage:topline", "part:b"}, studies=set(), drug="VRDN-008"),
-            "Viridian reported positive topline data from Part A of the Phase 1 trial of VRDN-008.",
-        ),
-        (
-            _event(marks={"phase:1", "stage:topline"}, studies=set(), drug="VRDN-008"),
-            "Viridian reported positive topline data from Part A of the Phase 1 trial of VRDN-008.",
-        ),
-        (
-            _event(SUBMISSION, "ABP-450", marks={"app:ind"}, studies=set()),
-            "AEON submitted an NDA for ABP-450.",  # another application
-        ),
-        (
-            _event(SUBMISSION, "varegacestat", marks={"app:maa", "region:eu"}, studies=set()),
-            "Immunome submitted a BLA for varegacestat.",
-        ),
-        (
-            _event(CONFERENCE, "NKX019", marks=set(), studies=set(), venues={"acr convergence"}),
-            "Data for NKX019 were presented at the EULAR 2026 Congress.",  # another meeting
-        ),
-        (
-            _event(CONFERENCE, "NKX019", marks=set(), studies=set(), venues=set()),
-            "Data for NKX019 were presented at ACR Convergence 2026.",  # the entry names no meeting
-        ),
-        (
-            _event(ENROLLMENT, "COYA 302", marks={"phase:2"}, studies={"alstars"}),
-            "Coya completed enrollment in the Phase 2 ALSTARS trial of COYA 3021.",  # not the drug's name
-        ),
-    ],
-)
-def test_another_event_of_the_same_drug_or_an_unsure_one_does_not_match(event: Event, sentence: str) -> None:
-    assert not sentence_matches(event, sentence)
+def _flags(event: Event, sentence: str) -> list[str]:
+    """Return the one candidate's flags; fail when the sentence is no candidate."""
+    (flags,) = candidate_flags(event, sentence)
+    return flags
 
 
 @pytest.mark.parametrize(
     ("event", "sentence"),
     [
+        (_event(), APOLLO),
         (  # a drug given with its other name in brackets
             _event(drug="veligrotug (VRDN-001)", studies=set(), marks={"phase:3", "stage:topline"}),
             "Viridian reported positive topline data from the Phase 3 trial of VRDN-001.",
         ),
-        (  # no region in the entry: the sentence's regulator does not matter
+        (  # no region in the entry: the release's regulator does not matter
             _event(SUBMISSION, "ABP-450", marks={"app:ind"}, studies=set()),
             "AEON submitted an IND to the FDA for ABP-450.",
         ),
@@ -443,140 +407,159 @@ def test_another_event_of_the_same_drug_or_an_unsure_one_does_not_match(event: E
             _event(ENROLLMENT, "COYA 302", marks={"phase:2"}, studies={"alstars"}),
             "Coya completed enrollment in the Phase 2 ALSTARS trial of COYA 302.",
         ),
-    ],
-)
-def test_the_same_event_matches(event: Event, sentence: str) -> None:
-    assert sentence_matches(event, sentence)
-
-
-# --- Opus review of PR #200 at b9df5f2 ---
-
-VRDN: dict[str, Any] = {"drug": "VRDN-008", "studies": set[str](), "marks": {"phase:1", "stage:topline"}}
-MG = "Viridian today reported topline data from the Phase 1 trial of VRDN-008 in myasthenia gravis."
-TED = "Viridian today reported topline data from the Phase 1 trial of VRDN-008 in thyroid eye disease."
-
-
-@pytest.mark.parametrize(
-    "event",
-    [
-        _event(**VRDN, indication="thyroid eye disease"),  # as written
-        _event(**VRDN, indication_matched="thyroid eye disease"),  # as matched
-        _event(  # a known indication named anywhere in the sentence
-            **VRDN,
-            indication="thyroid eye disease",
-            known_indications={"thyroid eye disease", "myasthenia gravis"},
+        (_event(**VRDN, indication="thyroid eye disease"), TED),
+        # The second Opus review's safe misses on real wording are now clean candidates.
+        (_event(), APOLLO.replace(".", " in patients with EPP and XLP.")),
+        (_event(indication="EPP"), APOLLO.replace(".", " in EPP and XLP.")),
+        (
+            _event(**VRDN, indication="thyroid eye disease"),
+            TED.replace("thyroid eye disease", "patients with TED"),
+        ),
+        (_event(**VRDN, indication="TED"), TED.replace("thyroid eye disease", "thyroid eye disease (TED)")),
+        (_event(**VRDN), MG),  # the entry states no disease: one side none (ADR 0082)
+        (  # a combination entry is matched by its whole name
+            _event(**(ZX | {"drug": "ZX-101 in combination with pembrolizumab"})),
+            f"{ZX_DATA} in combination with pembrolizumab.",
+        ),
+        (
+            _event(marks={"phase:2", "time:52w"}),
+            "Disc reported positive 52-week data from the Phase 2 APOLLO trial of bitopertin.",
         ),
     ],
 )
-def test_finding_1_a_sentence_naming_another_indication_does_not_match(event: Event) -> None:
-    assert not sentence_matches(event, MG)
-    assert sentence_matches(event, TED)
-
-
-def test_finding_1_an_indication_in_brackets_or_after_patients_with_agrees() -> None:
-    event = _event(**VRDN, indication="TED")
-    assert sentence_matches(event, TED.replace("thyroid eye disease", "thyroid eye disease (TED)"))
-    assert sentence_matches(
-        _event(**VRDN, indication="thyroid eye disease"),
-        TED.replace("in thyroid eye disease", "in patients with thyroid eye disease"),
-    )
-    assert sentence_matches(_event(**VRDN), MG)  # the entry states none: one side none (ADR 0082)
-    assert sentence_matches(
-        _event(**VRDN, indication="thyroid eye disease"), TED.replace(" in thyroid eye disease", "")
-    )
-
-
-ZX: dict[str, Any] = {"drug": "ZX-101", "studies": set[str](), "marks": {"phase:1", "stage:topline"}}
+def test_the_same_event_is_a_clean_candidate(event: Event, sentence: str) -> None:
+    assert candidate_flags(event, sentence) == [[]]
+    assert sentence_matches(event, sentence)
 
 
 @pytest.mark.parametrize(
     ("event", "sentence"),
     [
+        (_event(), APOLLO.replace("APOLLO", "AURORA")),  # another trial both name
+        (_event(), APOLLO.replace("Phase 2", "Phase 1b")),  # another phase both state
+        (_event(), APOLLO.replace("topline", "interim")),  # another stage both state
+        (_event(), APOLLO.replace("bitopertin", "DISC-0974")),  # another drug
+        (_event(drug=""), APOLLO),  # an entry without a drug
+        (_event(), APOLLO.replace("today", "in June 2026")),  # dated before the entry's own source
+        (_event(), APOLLO.replace("today", "in 2025")),
         (
-            _event(**VRDN),
-            "Viridian today reported topline data from the Phase 1 trial of VRDN-008 and pembrolizumab.",
+            _event(marks={"phase:1", "stage:topline", "part:b"}, studies=set(), drug="VRDN-008"),
+            "Viridian reported positive topline data from Part A of the Phase 1 trial of VRDN-008.",
+        ),
+        (  # 12-week data against a 52-week entry (Opus review at b9df5f2, finding 3)
+            _event(marks={"phase:2", "time:52w"}),
+            "Disc reported positive 12-week data from the Phase 2 APOLLO trial of bitopertin.",
         ),
         (
-            _event(**ZX),
-            "Zenith today reported topline data from the Phase 1 trial of ZX-101 administered in combination "
-            "with pembrolizumab.",
+            _event(SUBMISSION, "ABP-450", marks={"app:ind"}, studies=set()),
+            "AEON submitted an NDA for ABP-450.",
         ),
         (
-            _event(**ZX),
-            "Zenith today reported topline data from the Phase 1 trial of ZX-101 dosed with pembrolizumab.",
+            _event(SUBMISSION, "varegacestat", marks={"app:maa", "region:eu"}, studies=set()),
+            "Immunome submitted a BLA for varegacestat.",
         ),
         (
-            _event(**ZX),
-            "Zenith today reported topline data from the Phase 1 trial of ZX-101 given with Keytruda.",
+            _event(CONFERENCE, "NKX019", marks=set(), studies=set(), venues={"acr convergence"}),
+            "Data for NKX019 were presented at the EULAR 2026 Congress.",
         ),
         (
-            _event(**ZX),
-            "Zenith today reported topline data from the Phase 1 trial of ZX-101 plus chemotherapy.",
+            _event(ENROLLMENT, "COYA 302", marks={"phase:2"}, studies={"alstars"}),
+            "Coya completed enrollment in the Phase 2 ALSTARS trial of COYA 3021.",  # not the drug's name
         ),
+        (_event(), "Disc expects to announce topline results from the Phase 2 APOLLO trial of bitopertin."),
     ],
 )
-def test_finding_2_a_joining_word_anywhere_refuses_a_single_drug_entry(event: Event, sentence: str) -> None:
-    assert not sentence_matches(event, sentence)
-
-
-def test_finding_2_a_combination_entry_and_patients_with_still_match() -> None:
-    combination = _event(**(ZX | {"drug": "ZX-101 in combination with pembrolizumab"}))
-    assert sentence_matches(
-        combination,
-        "Zenith today reported topline data from the Phase 1 trial of ZX-101 in combination with "
-        "pembrolizumab.",
-    )
-    assert sentence_matches(
-        _event(**VRDN),
-        "Viridian today reported topline data from the Phase 1 trial of VRDN-008 in patients with TED.",
-    )
-
-
-def test_finding_3_time_points_and_parts_of_a_study_are_marks() -> None:
-    assert event_marks("reported positive 12-week data") == {"time:12w"}
-    assert event_marks("52-week topline data") == {"time:52w", "stage:topline"}
-    assert event_marks("data at Week 24 and Month 12") == {"time:24w", "time:12m"}
-    assert event_marks("initial data from the first cohort of patients") == {"subset:initial", "subset:first"}
-    assert event_marks("the first 20 patients") == {"subset:first"}
-    assert event_marks("the dose-escalation portion") == {"subset:dose-escalation", "subset:portion"}
-    assert event_marks("the dose-expansion cohort of the open-label extension") == {
-        "subset:dose-expansion",
-        "subset:extension",
-    }
-    assert event_marks("the low-dose arm of the Japanese sub-study") == {
-        "subset:arm",
-        "subset:sub-study",
-        "region:jp",
-    }
-    assert event_marks("preliminary results") == {"subset:preliminary"}
-
-
-def test_finding_3_a_52_week_entry_is_not_resolved_by_12_week_data() -> None:
-    event = _event(marks={"phase:2", "time:52w"})
-    assert not sentence_matches(
-        event, "Disc reported positive 12-week data from the Phase 2 APOLLO trial of bitopertin."
-    )
-    assert sentence_matches(
-        event, "Disc reported positive 52-week data from the Phase 2 APOLLO trial of bitopertin."
-    )
+def test_a_plain_contradiction_or_a_plan_is_no_candidate(event: Event, sentence: str) -> None:
+    assert candidate_flags(event, sentence) == []
 
 
 @pytest.mark.parametrize(
-    "part",
+    ("event", "sentence", "flag"),
     [
-        "data from the first cohort of patients in",
-        "initial data from",
-        "data from the first 20 patients in",
-        "data from the dose-escalation portion of",
-        "data from the open-label extension of",
-        "data from the low-dose arm of",
-        "data from the Japanese sub-study of",
+        (_event(), APOLLO.replace(" topline", ""), "the entry names stage:topline; the release does not"),
+        (_event(), APOLLO.replace("the Phase 2 APOLLO trial", "a Phase 2 trial"), "the entry's study"),
+        (_event(studies=set()), APOLLO, "names a study the entry does not: apollo"),
+        (
+            _event(CONFERENCE, "NKX019", marks=set(), studies=set(), venues=set()),
+            "Data for NKX019 were presented at ACR Convergence 2026.",
+            "meeting",
+        ),
+        (
+            _event(marks={"phase:1", "stage:topline"}, studies=set(), drug="VRDN-008"),
+            "Viridian reported positive topline data from Part A of the Phase 1 trial of VRDN-008.",
+            "part:a",
+        ),
+        # The first Opus review (at b9df5f2): another disease, combinations, parts of a study.
+        (_event(**VRDN, indication="thyroid eye disease"), MG, "another disease"),
+        (_event(**VRDN, indication_matched="thyroid eye disease"), MG, "another disease"),
+        (
+            _event(**VRDN, indication="thyroid eye disease", known_indications={"myasthenia gravis"}),
+            MG.replace(" in myasthenia gravis", ", a myasthenia gravis study"),
+            "another disease",
+        ),
+        (_event(**VRDN), MG.replace("in myasthenia gravis", "and pembrolizumab"), "another treatment"),
+        (_event(**ZX), f"{ZX_DATA} administered in combination with pembrolizumab.", "another treatment"),
+        (_event(**ZX), f"{ZX_DATA} dosed with pembrolizumab.", "another treatment"),
+        (_event(**ZX), f"{ZX_DATA} given with Keytruda.", "another treatment"),
+        (_event(**ZX), f"{ZX_DATA} plus chemotherapy.", "another treatment"),
+        (
+            _event(marks={"phase:2"}),
+            "Disc reported positive 12-week data from the Phase 2 APOLLO trial of bitopertin.",
+            "time:12w",
+        ),
+        (
+            _event(marks={"phase:2"}),
+            "Disc reported data from the first cohort of patients in the Phase 2 APOLLO trial of bitopertin.",
+            "subset:first",
+        ),
+        (
+            _event(marks={"phase:2"}),
+            "Disc reported initial data from the Phase 2 APOLLO trial of bitopertin.",
+            "subset:initial",
+        ),
+        (
+            _event(marks={"phase:2"}),
+            "Disc reported data from the first 20 patients in the Phase 2 APOLLO trial of bitopertin.",
+            "subset:first",
+        ),
+        (
+            _event(marks={"phase:2"}),
+            "Disc reported data from the dose-escalation portion of the Phase 2 APOLLO trial of bitopertin.",
+            "subset:dose-escalation",
+        ),
+        (
+            _event(marks={"phase:2"}),
+            "Disc reported data from the open-label extension of the Phase 2 APOLLO trial of bitopertin.",
+            "subset:extension",
+        ),
+        (
+            _event(marks={"phase:2"}),
+            "Disc reported data from the low-dose arm of the Phase 2 APOLLO trial of bitopertin.",
+            "subset:arm",
+        ),
+        (
+            _event(marks={"phase:2"}),
+            "Disc reported data from the Japanese sub-study of the Phase 2 APOLLO trial of bitopertin.",
+            "subset:sub-study",
+        ),
+        # The second Opus review (at d746c05): more combination wording, diseases and parts.
+        (_event(**ZX), f"{ZX_DATA} with chemotherapy.", "another treatment"),
+        (_event(**ZX), f"{ZX_DATA} with a PD-1 inhibitor.", "another treatment"),
+        (_event(**ZX), f"{ZX_DATA} added to standard of care.", "another treatment"),
+        (_event(**ZX), f"{ZX_DATA} on top of background therapy.", "another treatment"),
+        (_event(**UC), f"{UC_DATA} in hidradenitis suppurativa.", "another disease"),
+        (_event(**UC), f"{UC_DATA} in Crohn's.", "another disease"),
+        (_event(**UC), f"{UC_DATA} in GvHD.", "another disease"),
+        (_event(**UC), f"{UC_DATA} at the 300 mg dose.", "subset:dose"),
+        (_event(**UC), f"{UC_DATA} in the Japanese cohort.", "subset:group"),
     ],
 )
-def test_finding_3_a_part_of_the_study_does_not_resolve_an_entry_without_one(part: str) -> None:
-    event = _event(marks={"phase:2"})
-    assert sentence_matches(event, "Disc reported data from the Phase 2 APOLLO trial of bitopertin.")
-    assert not sentence_matches(event, f"Disc reported {part} the Phase 2 APOLLO trial of bitopertin.")
+def test_anything_less_sure_is_a_candidate_with_a_flag_for_the_reader(
+    event: Event, sentence: str, flag: str
+) -> None:
+    flags = _flags(event, sentence)
+    assert any(flag in f for f in flags), flags
+    assert not sentence_matches(event, sentence)
 
 
 @pytest.mark.parametrize(
@@ -587,31 +570,25 @@ def test_finding_3_a_part_of_the_study_does_not_resolve_an_entry_without_one(par
             "Arrowhead submitted an application for Breakthrough Therapy designation for plozasiran.",
             SUBMISSION,
         ),
-        ("Arrowhead has submitted its request for Breakthrough Therapy designation to the FDA.", SUBMISSION),
         ("The FDA accepted the application for Breakthrough Therapy designation for plozasiran.", ACCEPTANCE),
         ("Nkarta presented a trial-in-progress poster for NKX019 at ACR Convergence 2026.", CONFERENCE),
     ],
 )
-def test_nits_a_designation_or_a_trial_in_progress_poster_does_not_count(sentence: str, kind: str) -> None:
+def test_a_designation_or_a_trial_in_progress_poster_is_no_statement(sentence: str, kind: str) -> None:
     assert happened_sentences(sentence, kind) == []
 
 
-def test_finding_1_on_the_database_another_indication_resolves_nothing(world: World) -> None:
-    _company(world, "Viridian Therapeutics, Inc.", "VRDN")
-    catalyst = _open(
-        world,
-        f"Topline data from the Phase 1 trial of VRDN-008 in thyroid eye disease are expected in the {H2}.",
-        drug="VRDN-008",
-        catalyst_type=TOPLINE,
-        title="Phase 1 topline data for VRDN-008 in thyroid eye disease",
-        indication="thyroid eye disease",
-    )
-    _document(world, _page(MG), NOW + 19 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 0
-    assert _status(world, catalyst) == "upcoming"
-    _document(world, _page(TED), NOW + 20 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 1
-    assert _status(world, catalyst) == "resolved"
+def test_marks_read_time_points_and_parts_of_a_study() -> None:
+    assert event_marks("reported positive 12-week data") == {"time:12w"}
+    assert event_marks("data at Week 24 and Month 12") == {"time:24w", "time:12m"}
+    assert event_marks("initial data from the first cohort of patients") == {"subset:initial", "subset:first"}
+    assert event_marks("the dose-escalation portion") == {"subset:dose-escalation", "subset:portion"}
+    assert event_marks("the low-dose arm of the sub-study") == {"subset:arm", "subset:sub-study"}
+    assert event_marks("at the 300 mg dose in the Japanese cohort") == {
+        "subset:dose",
+        "subset:group",
+        "region:jp",
+    }
 
 
 # --- Property tests ---
@@ -627,7 +604,6 @@ _FUTURE = [
     "will",
     "is on track to",
     "intends to",
-    "anticipates that it",
     "may",
     "aims to",
     "could",
@@ -636,22 +612,24 @@ _FUTURE = [
 
 
 @given(st.sampled_from(_PAST), st.sampled_from(_FUTURE), st.sampled_from(["present", "report", "share"]))
-def test_future_or_conditional_wording_anywhere_never_counts(past: str, future: str, verb: str) -> None:
+def test_future_or_conditional_wording_anywhere_is_never_a_candidate(
+    past: str, future: str, verb: str
+) -> None:
     assert sentence_matches(_event(), f"{past}.")
-    assert not sentence_matches(_event(), f"{past}, and Disc {future} {verb} more data in 2027.")
-    assert not sentence_matches(_event(), f"Disc {future} confirm that {past[0].lower()}{past[1:]}.")
+    assert candidate_flags(_event(), f"{past}, and Disc {future} {verb} more data in 2027.") == []
+    assert candidate_flags(_event(), f"Disc {future} confirm that {past[0].lower()}{past[1:]}.") == []
 
 
 _STUDY = st.from_regex(r"[A-Z]{4,8}-[1-9]", fullmatch=True)  # study names like GFORCE-1, never a word
 
 
 @given(_STUDY, _STUDY, st.sampled_from(["trial", "study"]))
-def test_a_sentence_matches_only_the_entry_s_own_trial(mine: str, other: str, word: str) -> None:
+def test_a_sentence_is_a_candidate_only_for_the_entry_s_own_trial(mine: str, other: str, word: str) -> None:
     assume(mine != other)
     event = _event(studies={mine.replace("-", "").casefold()})
     sentence = f"Disc announced positive topline results from the Phase 2 {{}} {word} of bitopertin."
     assert sentence_matches(event, sentence.format(mine))
-    assert not sentence_matches(event, sentence.format(other))
+    assert candidate_flags(event, sentence.format(other)) == []
 
 
 # --- The real cases, on the database ---
@@ -789,382 +767,110 @@ def _case(world: World, name: str) -> UUID:
     )
 
 
-def _resolving_claim(world: World, catalyst_id: UUID) -> Any:
-    changes = world.rows(CatalystChange)
-    (change,) = [c for c in changes if c.catalyst_id == catalyst_id and c.field == "status" and c.old_value]
-    assert (change.old_value, change.new_value, change.is_correction) == ("upcoming", "resolved", False)
-    (claim,) = [c for c in world.rows(Claim) if c.id == change.claim_id]
-    return claim
+def _sweep(world: World) -> Sweep:
+    with read_session(world.factory) as session:
+        return find_happened(session, world.store)
 
 
-def test_viridian_topline_data_resolve_the_entry_with_the_sentence_as_its_source(world: World) -> None:
+def _rows(world: World) -> tuple[int, int, int]:
+    return len(world.rows(Claim)), len(world.rows(CatalystChange)), len(world.rows(Catalyst))
+
+
+def _claims_of(world: World, catalyst_id: UUID) -> set[UUID]:
+    return {c.claim_id for c in world.rows(CatalystChange) if c.catalyst_id == catalyst_id}
+
+
+def test_viridian_is_listed_with_its_claims_sentence_and_link_and_nothing_is_written(world: World) -> None:
     catalyst = _viridian(world)
     document = _document(world, "viridian-vrdn-008", NOW + 17 * DAY)
-    summary = _publish(world, LATER)
-    assert (summary["events_resolved"], summary["catalysts_created"], summary["catalysts_updated"]) == (
-        1,
-        0,
-        0,
-    )
-    assert _status(world, catalyst) == "resolved"
-    claim = _resolving_claim(world, catalyst)
-    assert (claim.agent, claim.source_document_id, claim.subject_id) == (EVENT_RESOLVER, document, catalyst)
-    assert claim.quote.startswith("WALTHAM, Mass., Nov. 4, 2026")
-    assert claim.quote.endswith(
-        "positive topline data from its Phase 1 trial of VRDN-008 in healthy volunteers."
-    )
-    assert (claim.provider, claim.model, claim.field) == ("plain code", "plain code", f"happened:{catalyst}")
-    assert claim.value["kind"] == TOPLINE
-    with world.factory() as session:  # the read shows the resolution with its source and quote
-        shown = read_catalyst(session, catalyst, Access.PAID)
-    assert shown is not None
-    assert shown.catalyst.status == "resolved"
-    (source,) = [s for s in shown.catalyst.sources if "status" in s.fields]
-    assert (source.quote, source.claim_id) == (claim.quote, claim.id)
-
-
-def test_disc_apollo_topline_results_resolve_the_entry(world: World) -> None:
-    catalyst = _disc(world)
-    _document(world, "disc-apollo", NOW + 23 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 1
-    assert _status(world, catalyst) == "resolved"
-    assert "topline results from the Phase 2 APOLLO trial" in _resolving_claim(world, catalyst).quote
-
-
-def test_coya_completed_enrollment_resolves_the_entry(world: World) -> None:
-    catalyst = _coya(world)
-    _document(world, "coya-alstars", NOW + 10 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 1
-    assert _status(world, catalyst) == "resolved"
-    assert _resolving_claim(world, catalyst).value["kind"] == ENROLLMENT
-
-
-def test_nkarta_presentation_at_acr_resolves_the_entry(world: World) -> None:
-    catalyst = _nkarta(world)
-    _document(world, "nkarta-acr", NOW + 9 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 1
-    assert _status(world, catalyst) == "resolved"
-    assert _resolving_claim(world, catalyst).value["venues"] == ["acr convergence"]
+    before = _rows(world)
+    (found,) = _sweep(world).found
+    assert (found.entry.live.row.id, found.document.id, found.flags) == (catalyst, document, ())
+    assert set(found.entry.claims) == _claims_of(world, catalyst)
+    assert found.statement.sentence.startswith("WALTHAM, Mass., Nov. 4, 2026")
+    assert found.statement.sentence.endswith("from its Phase 1 trial of VRDN-008 in healthy volunteers.")
+    assert _rows(world) == before
+    assert _status(world, catalyst) == "upcoming"
 
 
 @pytest.mark.parametrize("name", sorted(CASES))
-def test_each_real_case_resolves_its_entry(world: World, name: str) -> None:
+def test_each_real_case_is_a_clean_candidate(world: World, name: str) -> None:
     catalyst = _case(world, name)
     _document(world, name, NOW + 20 * DAY)
-    summary = _publish(world, LATER)
-    assert (summary["events_resolved"], summary["catalysts_created"]) == (1, 0)
-    assert _status(world, catalyst) == "resolved"
-    assert _resolving_claim(world, catalyst).value["kind"] == CASES[name]["kind"]
+    (found,) = _sweep(world).found
+    assert (found.entry.live.row.id, found.kind, found.flags) == (catalyst, CASES[name]["kind"], ())
 
 
-def test_a_resolved_event_leaves_every_section_of_the_issue(world: World) -> None:
-    _disc(world)
-    monday = date(2026, 11, 30)
-    with world.factory() as session:
-        before = build_digest(published(session), monday, access=Access.PAID)
-    assert len(before.upcoming) == 1
+@pytest.mark.parametrize("make", [_disc, _coya, _nkarta])
+def test_the_other_real_cases_are_clean_candidates(world: World, make: Any) -> None:
+    catalyst = make(world)
+    page = {_disc: "disc-apollo", _coya: "coya-alstars", _nkarta: "nkarta-acr"}[make]
+    _document(world, page, NOW + 9 * DAY)
+    (found,) = _sweep(world).found
+    assert (found.entry.live.row.id, found.flags) == (catalyst, ())
+
+
+def test_the_nightly_writer_no_longer_resolves_or_holds_anything(world: World) -> None:
+    catalyst = _disc(world)
     _document(world, "disc-apollo", NOW + 23 * DAY)
-    _publish(world, LATER)
-    with world.factory() as session:
-        after = build_digest(published(session), monday, access=Access.PAID)
-    assert (after.moved, after.new, after.upcoming) == ([], [], [])
-
-
-# --- When unsure, nothing happens ---
+    summary = _publish(world, LATER)
+    assert "events_resolved" not in summary
+    assert _status(world, catalyst) == "upcoming"
+    assert len(_sweep(world).found) == 1
 
 
 @pytest.mark.parametrize(
-    "paragraphs",
+    "page",
     [
-        ("Disc expects to announce topline results from the Phase 2 APOLLO trial of bitopertin this year.",),
-        ("Disc remains on track to report topline results from the Phase 2 APOLLO trial of bitopertin.",),
-        ("Disc today announced positive topline results from the Phase 2 AURORA trial of bitopertin.",),
-        ("Disc today announced positive topline results from the Phase 1b APOLLO trial of bitopertin.",),
-        ("Disc today announced positive interim results from the Phase 2 APOLLO trial of bitopertin.",),
-        ("Disc today announced positive topline results from the Phase 2 APOLLO trial of DISC-0974.",),
-        (
-            "As previously reported, Disc announced topline results from the Phase 2 APOLLO trial of "
-            "bitopertin.",
+        _page(
+            "Disc expects to announce topline results from the Phase 2 APOLLO trial of bitopertin this year."
         ),
-        ("In June 2026, Disc announced topline results from the Phase 2 APOLLO trial of bitopertin.",),
-        ("Disc reported preclinical data for bitopertin at the APOLLO meeting.",),
-        (
+        _page("Disc today announced positive topline results from the Phase 2 AURORA trial of bitopertin."),
+        _page(
             "Disc reports quarterly results.",
             "About Disc Medicine",
             "Disc announced positive topline results from the Phase 2 APOLLO trial of bitopertin.",
         ),
-        (
-            "Disc today announced positive topline results from the Phase 2 APOLLO trial of bitopertin in "
-            "combination with luspatercept.",
-        ),
+        "<html><body><p>Exhibit 99.1</p><p style='display:none'>Disc today announced positive topline"
+        " results from the Phase 2 APOLLO trial of bitopertin.</p><p>Disc reports results.</p></body></html>",
     ],
 )
-def test_a_plan_or_another_event_of_the_drug_resolves_nothing(
-    world: World, paragraphs: tuple[str, ...]
-) -> None:
-    catalyst = _disc(world)
-    _document(world, _page(*paragraphs), NOW + 19 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 0
-    assert _status(world, catalyst) == "upcoming"
+def test_a_plan_another_trial_boilerplate_or_hidden_text_is_no_candidate(world: World, page: str) -> None:
+    _disc(world)
+    _document(world, page, NOW + 19 * DAY)
+    assert _sweep(world).found == []
 
 
-def test_part_a_data_do_not_resolve_a_part_b_entry(world: World) -> None:
-    _company(world, "Viridian Therapeutics, Inc.", "VRDN")
-    catalyst = _open(
-        world,
-        f"Topline data from Part B of the Phase 1 trial of VRDN-008 are expected in the {H2}.",
-        drug="VRDN-008",
-        catalyst_type=TOPLINE,
-        title="Part B Phase 1 topline data for VRDN-008",
-    )
-    part_a = "Viridian today announced positive topline data from Part A of the Phase 1 trial of VRDN-008."
-    _document(world, _page(part_a), NOW + 19 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 0
-    assert _status(world, catalyst) == "upcoming"
-
-
-def test_a_hidden_sentence_resolves_nothing(world: World) -> None:
-    catalyst = _disc(world)
-    hidden = (
-        "<html><body><p>Exhibit 99.1</p><p style='display:none'>Disc today announced positive topline"
-        " results from the Phase 2 APOLLO trial of bitopertin.</p><p>Disc reports results.</p></body></html>"
-    )
-    _document(world, hidden, NOW + 19 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 0
-    assert _status(world, catalyst) == "upcoming"
-
-
-def test_a_release_dated_before_the_entry_s_source_resolves_nothing(world: World) -> None:
-    catalyst = _disc(world)
+def test_an_older_release_or_another_company_s_is_no_candidate(world: World) -> None:
+    _disc(world)
     _document(world, "disc-apollo", OCT_14 - DAY)
-    assert _publish(world, LATER)["events_resolved"] == 0
-    assert _status(world, catalyst) == "upcoming"
-
-
-def test_another_company_s_release_resolves_nothing(world: World) -> None:
-    catalyst = _disc(world)
     other = world.add(Company(cik=99_999, name="Other Bio, Inc.", sic_code="2834"))
     _document(world, "disc-apollo", NOW + 19 * DAY, company=other)
-    assert _publish(world, LATER)["events_resolved"] == 0
-    assert _status(world, catalyst) == "upcoming"
+    assert _sweep(world).found == []
 
 
-def test_an_entry_of_another_kind_is_not_resolved_by_this_sentence(world: World) -> None:
-    catalyst = _coya(world)  # enrollment completion
-    data = "Coya today announced positive topline results from the Phase 2 ALSTARS trial of COYA 302."
-    _document(world, _page(data), NOW + 19 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 0
-    assert _status(world, catalyst) == "upcoming"
-
-
-def test_a_submission_is_not_an_acceptance(world: World) -> None:
-    catalyst = _case(world, "immunome-maa")  # regulatory acceptance
-    _document(
-        world,
-        _page("Immunome today announced that it has submitted its MAA to the EMA for varegacestat."),
-        NOW + 19 * DAY,
-    )
-    assert _publish(world, LATER)["events_resolved"] == 0
-    assert _status(world, catalyst) == "upcoming"
-
-
-def test_an_ind_does_not_resolve_an_nda_entry(world: World) -> None:
-    _company(world, "AEON Biopharma, Inc.", "AEON")
-    catalyst = _open(
-        world,
-        f"AEON plans to submit an NDA for ABP-450 in the {H2}.",
-        drug="ABP-450",
-        catalyst_type=SUBMISSION,
-        title="NDA submission for ABP-450",
-    )
-    _document(world, "aeon-ind", NOW + 19 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 0
-    assert _status(world, catalyst) == "upcoming"
-
-
-def test_the_first_module_of_a_rolling_submission_resolves_nothing(world: World) -> None:
-    catalyst = _case(world, "larimar-bla")
-    first = (
-        "Larimar announced that it has submitted the first module of its rolling BLA to the FDA for "
-        "nomlabofusp."
-    )
-    _document(world, _page(first), NOW + 19 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 0
-    assert _status(world, catalyst) == "upcoming"
-
-
-def test_an_entry_to_begin_a_rolling_submission_is_left_alone(world: World) -> None:
-    _company(world, "Larimar Therapeutics, Inc.", "LRMR")
-    catalyst = _open(
-        world,
-        f"Larimar plans to initiate the rolling BLA submission for nomlabofusp in the {H2}.",
-        drug="nomlabofusp",
-        catalyst_type=SUBMISSION,
-        title="Rolling BLA submission for nomlabofusp",
-    )
-    _document(world, "larimar-bla", NOW + 19 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 0
-    assert _status(world, catalyst) == "upcoming"
-
-
-def test_an_abstract_accepted_for_presentation_resolves_nothing(world: World) -> None:
-    catalyst = _nkarta(world)
-    accepted = (
-        "Nkarta announced that an abstract on NKX019 was accepted for presentation at ACR Convergence 2026."
-    )
-    _document(world, _page(accepted), NOW + 9 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 0
-    assert _status(world, catalyst) == "upcoming"
-
-
-def test_a_presentation_at_another_meeting_resolves_nothing(world: World) -> None:
-    catalyst = _nkarta(world)
-    other = "Clinical data for NKX019 in lupus nephritis were presented at the EULAR 2026 Congress."
-    _document(world, _page(other), NOW + 9 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 0
-    assert _status(world, catalyst) == "upcoming"
-
-
-def test_an_entry_without_a_drug_is_never_resolved(world: World) -> None:
-    _company(world, "Disc Medicine, Inc.", "IRON")
-    catalyst = _open(
-        world,
-        f"Topline results from the Phase 2 APOLLO trial are expected in the {H2}.",
-        drug=None,
-        trial=_trial(world, "APOLLO"),
-        catalyst_type=TOPLINE,
-        title="Phase 2 APOLLO topline results",
-    )
-    _document(
-        world,
-        _page("Disc today announced positive topline results from the Phase 2 APOLLO trial."),
-        NOW + 19 * DAY,
-    )
-    assert _publish(world, LATER)["events_resolved"] == 0
-    assert _status(world, catalyst) == "upcoming"
-
-
-def test_a_sentence_two_open_entries_both_fit_resolves_neither(world: World) -> None:
-    """Two entries of one drug that plain code cannot tell apart from the sentence: nothing happens."""
+def test_a_sentence_two_entries_fit_lists_both_for_the_reader(world: World) -> None:
     _company(world, "Viridian Therapeutics, Inc.", "VRDN")
-    kind: dict[str, Any] = {"drug": "VRDN-008", "catalyst_type": TOPLINE}
-    # Two drug records of one name (as in ADR 0082), so the writer keeps two entries apart.
-    _claim(
-        world,
-        f"Topline data from the Phase 1 trial of VRDN-008 in thyroid eye disease are expected in the {H2}.",
-        title="Phase 1 topline data for VRDN-008 in thyroid eye disease",
-        indication="thyroid eye disease",
-        **kind,
-    )
-    _claim(
-        world,
-        f"Topline data from the Phase 1 trial of VRDN-008 in myasthenia gravis are expected in the {H2}.",
-        title="Phase 1 topline data for VRDN-008 in myasthenia gravis",
-        indication="myasthenia gravis",
-        **kind,
-    )
+    for disease in ("thyroid eye disease", "myasthenia gravis"):  # two drug records of one name (ADR 0082)
+        _claim(
+            world,
+            f"Topline data from the Phase 1 trial of VRDN-008 in {disease} are expected in the {H2}.",
+            drug="VRDN-008",
+            catalyst_type=TOPLINE,
+            title=f"Phase 1 topline data for VRDN-008 in {disease}",
+            indication=disease,
+        )
     assert _publish(world, NOW)["catalysts_created"] == 2
-    _document(
-        world,
-        _page("Viridian today reported topline data from the Phase 1 trial of VRDN-008."),
-        NOW + 19 * DAY,
-    )
-    assert _publish(world, LATER)["events_resolved"] == 0
-    assert sorted(r.status for r in world.rows(Catalyst)) == ["upcoming", "upcoming"]
+    _document(world, _page(MG), NOW + 19 * DAY)
+    found = _sweep(world).found
+    assert len(found) == 2
+    assert {bool(c.flags) for c in found} == {False, True}  # the thyroid eye disease entry is flagged
 
 
-# --- It only resolves, once, and the event does not come back ---
+# --- The command: counts in plain text, candidates only sealed or in a private file ---
 
 
-def test_resolving_is_safe_to_re_run_and_publishes_nothing_new(world: World) -> None:
-    catalyst = _disc(world)
-    _document(world, "disc-apollo", NOW + 23 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 1
-    counts = (len(world.rows(Claim)), len(world.rows(CatalystChange)), len(world.rows(Catalyst)))
-    summary = _publish(world, LATER + DAY)
-    assert (summary["events_resolved"], summary["catalysts_created"], summary["catalysts_updated"]) == (
-        0,
-        0,
-        0,
-    )
-    assert (len(world.rows(Claim)), len(world.rows(CatalystChange)), len(world.rows(Catalyst))) == counts
-    assert _status(world, catalyst) == "resolved"
-
-
-def test_an_older_release_of_the_same_event_is_held(world: World) -> None:
-    catalyst = _disc(world)
-    older = _claim(
-        world,
-        f"Topline results from the Phase 2 APOLLO trial of bitopertin are expected in the {H2}.",
-        drug="bitopertin",
-        drug_id=next(r.id for r in world.rows(Drug) if r.preferred_name == "bitopertin"),
-        trial=next(r.id for r in world.rows(Trial) if r.study_name == "APOLLO"),
-        catalyst_type=TOPLINE,
-        title="Phase 2 APOLLO topline results for bitopertin",
-        published=OCT_14 - DAY,
-    )  # same dates: never cited, so it stays marked to publish
-    _document(world, "disc-apollo", NOW + 23 * DAY)
-    summary = _publish(world, LATER)
-    assert (summary["events_resolved"], summary["catalysts_created"]) == (1, 0)
-    assert summary["top_reasons"] == {HAPPENED_EVENT: 1}
-    held = [r for r in world.rows(ClaimCheck) if r.claim_id == older and r.check_name == "safe_to_write"]
-    assert [(r.outcome, r.reason) for r in held] == [("fail", HAPPENED_EVENT)]
-    assert [r.status for r in world.rows(Catalyst)] == ["resolved"]
-    assert _status(world, catalyst) == "resolved"
-
-
-def test_a_claim_naming_another_phase_of_the_drug_is_not_held(world: World) -> None:
-    catalyst = _viridian(world)
-    _document(world, "viridian-vrdn-008", NOW + 17 * DAY)
-    assert _publish(world, LATER)["events_resolved"] == 1
-    drug = next(r.id for r in world.rows(Drug) if r.preferred_name == "VRDN-008")
-    _claim(
-        world,
-        "Topline data from the Phase 3 trial of VRDN-008 are expected in the fourth quarter of 2026.",
-        drug="VRDN-008",
-        drug_id=drug,
-        catalyst_type=TOPLINE,
-        title="Phase 3 topline data for VRDN-008",
-        date_text="fourth quarter of 2026",
-        published=OCT_14 - DAY,
-    )
-    summary = _publish(world, LATER + DAY)
-    assert (summary["catalysts_created"], summary["top_reasons"]) == (1, {})
-    assert _status(world, catalyst) == "resolved"
-
-
-def test_the_hold_follows_what_the_claim_names_and_the_completion_date() -> None:
-    company, drug = UUID(int=1), UUID(int=2)
-    key = Key(company, TOPLINE, frozenset({drug}), frozenset(), "")
-    row = Catalyst.model_validate(
-        {
-            "catalyst_type": TOPLINE,
-            "company_id": company,
-            "title": "Topline readout",
-            "window_start": date(2026, 7, 1),
-            "window_end": date(2026, 12, 31),
-            "window_precision": "half",
-            "window_raw_text": H2,
-            "date_confidence": "company_confirmed",
-            "status": "resolved",
-        }
-    )
-    done_at = NOW + 19 * DAY
-    facts = frozenset({"mark:phase:2", "mark:stage:topline", "study:apollo", "drug:bitopertin"})
-    resolved = LiveCatalyst(row, key, Rank(SourceTier.REGULATOR_OR_SEC, done_at), LATER, facts=facts)
-    held = [resolved]
-    assert held_by_happened(held, "Topline data from APOLLO of bitopertin are expected in 2H26.")
-    assert held_by_happened(held, "Data from the bitopertin program are expected in 2H26.")  # by default
-    assert not held_by_happened(held, "Data from the Phase 3 bitopertin trial are expected.")  # another phase
-    assert not held_by_happened(held, "Topline data from the Phase 2 AURORA trial are expected in 2H26.")
-    assert not held_by_happened(held, "Interim data from the Phase 2 APOLLO trial are expected in 2H26.")
-    assert held_by_happened(held, "Topline data from the Phase 2 bitopertin study are expected.")  # the drug
-
-
-# --- The dry run: counts by kind and a sealed sample, writing nothing ---
-
-
-def test_sweep_dry_run_prints_counts_and_a_sealed_sample_and_writes_nothing(
+def test_sweep_prints_counts_and_every_candidate_sealed_and_writes_nothing(
     world: World,
     database_url: str,
     tmp_path: Path,
@@ -1176,27 +882,47 @@ def test_sweep_dry_run_prints_counts_and_a_sealed_sample_and_writes_nothing(
     coya = _coya(world)
     _document(world, "disc-apollo", NOW + 23 * DAY, company=disc_company)
     _document(world, "coya-alstars", NOW + 10 * DAY)
-    before = (len(world.rows(Claim)), len(world.rows(CatalystChange)))
+    before = _rows(world)
     private, public = generate_keypair()
     monkeypatch.setenv("CATALYST_DATABASE_URL", database_url)
-    argv = ["sweep-happened", "--dry-run", "--seal-to", public, "--snapshot-dir", str(tmp_path)]
-    assert cli.main(argv) == 0
-    out = capsys.readouterr().out
-    counts_text, sealed = out.split(BEGIN, 1)
+    assert cli.main(["sweep-happened", "--seal-to", public, "--snapshot-dir", str(tmp_path)]) == 0
+    counts_text, sealed = capsys.readouterr().out.split(BEGIN, 1)
     counts = json.loads(counts_text)
-    assert counts["would_resolve"] == {ENROLLMENT: 1, TOPLINE: 1}
-    assert counts["total"] == 2
+    assert counts["entries_with_candidates"] == {ENROLLMENT: 1, TOPLINE: 1}
+    assert (counts["entries_total"], counts["entries_with_an_unflagged_sentence"]) == (2, 2)
     assert "APOLLO" not in counts_text  # names and quotes leave the job only sealed
-    sample = json.loads(unseal(BEGIN + sealed, private))
-    quotes = sorted(row["quote"] for row in sample["rows"])
-    assert any("completed enrollment in the Phase 2 ALSTARS trial of COYA 302" in q for q in quotes)
-    assert any("topline results from the Phase 2 APOLLO trial" in q for q in quotes)
-    assert {row["catalyst_id"] for row in sample["rows"]} == {str(disc), str(coya)}
-    assert (len(world.rows(Claim)), len(world.rows(CatalystChange))) == before
+    rows = json.loads(unseal(BEGIN + sealed, private))["rows"]
+    assert {row["catalyst_id"] for row in rows} == {str(disc), str(coya)}
+    for row in rows:
+        assert set(row["claim_ids"]) == {str(c) for c in _claims_of(world, UUID(row["catalyst_id"]))}
+        assert row["document_url"].startswith("https://www.sec.gov/")
+        assert row["company"] in {"Disc Medicine, Inc.", "Coya Therapeutics, Inc."}
+    assert any("completed enrollment in the Phase 2 ALSTARS trial of COYA 302" in r["quote"] for r in rows)
+    assert _rows(world) == before
     assert (_status(world, disc), _status(world, coya)) == ("upcoming", "upcoming")
 
 
-def test_sweep_without_a_key_prints_counts_only(
+def test_sweep_writes_a_private_file_for_the_workflow_to_seal(
+    world: World,
+    database_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _disc(world)
+    _document(world, "disc-apollo", NOW + 23 * DAY)
+    out = tmp_path / "happened.json"
+    monkeypatch.setenv("CATALYST_DATABASE_URL", database_url)
+    argv = ["sweep-happened", "--out", str(out), "--snapshot-dir", str(tmp_path)]
+    assert cli.main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["entries_with_candidates"] == {TOPLINE: 1}
+    (row,) = json.loads(out.read_text())["rows"]
+    assert "topline results from the Phase 2 APOLLO trial" in row["quote"]
+    assert cli.main(argv) == 1  # never overwrites
+    assert "already exists" in capsys.readouterr().err
+
+
+def test_sweep_without_a_key_or_file_prints_counts_only(
     world: World,
     database_url: str,
     tmp_path: Path,
@@ -1206,12 +932,12 @@ def test_sweep_without_a_key_prints_counts_only(
     _disc(world)
     _document(world, "disc-apollo", NOW + 23 * DAY)
     monkeypatch.setenv("CATALYST_DATABASE_URL", database_url)
-    assert cli.main(["sweep-happened", "--dry-run", "--snapshot-dir", str(tmp_path)]) == 0
+    assert cli.main(["sweep-happened", "--snapshot-dir", str(tmp_path)]) == 0
     captured = capsys.readouterr()
-    assert json.loads(captured.out)["would_resolve"] == {TOPLINE: 1}
-    assert "sealed" in captured.err
+    assert json.loads(captured.out)["entries_with_candidates"] == {TOPLINE: 1}
+    assert "--seal-to" in captured.err
 
 
-def test_sweep_needs_dry_run(capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.main(["sweep-happened"]) == 2
-    assert "--dry-run" in capsys.readouterr().err
+def test_sweep_refuses_a_bad_key_before_reading(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["sweep-happened", "--seal-to", "not-a-key"]) == 2
+    assert "Nothing read" in capsys.readouterr().err

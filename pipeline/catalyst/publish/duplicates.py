@@ -47,15 +47,7 @@ from sqlalchemy.orm import Session
 from catalyst.db.tables import TABLES
 from catalyst.extract.agent import ROLE
 from catalyst.logs import log_event
-from catalyst.publish.live import (
-    DEDUPLICATOR,
-    EVENT_RESOLVER,
-    WINDOW_FIELDS,
-    LiveCatalyst,
-    Rank,
-    claim_value,
-    load_live,
-)
+from catalyst.publish.live import DEDUPLICATOR, WINDOW_FIELDS, LiveCatalyst, Rank, claim_value, load_live
 from catalyst.references import load_reference_data
 from catalyst.schemas import (
     Catalyst,
@@ -88,11 +80,7 @@ PROMPT_ID = "merge_duplicates"  # no prompt: plain code; the field names the rul
 PROVIDER = MODEL = "plain code"
 FIELD_PREFIX = "merged_into:"
 OPEN = (CatalystStatus.UPCOMING, CatalystStatus.SLIPPED)
-_PLAIN_CODE = (
-    DEDUPLICATOR,
-    "deal_closer",
-    EVENT_RESOLVER,
-)  # claims of these roles quote evidence, not the event
+_PLAIN_CODE = (DEDUPLICATOR, "deal_closer")  # claims of these roles quote evidence, not the event
 
 _log = logging.getLogger(__name__)
 
