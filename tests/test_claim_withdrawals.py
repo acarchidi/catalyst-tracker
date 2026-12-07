@@ -91,8 +91,28 @@ def test_the_shipped_list_reads_and_names_each_reviewed_claim() -> None:
         "0f516ca6-199a-4120-9a33-3ad782eb2e19", "6453c6c8-a427-4d48-b9af-285c21294232",
         "a7bcc850-3a6d-43ee-b94a-3c97906a9339", "f28040be-1330-4ec9-b809-6fc99826476c",
         "8c086fef-c388-4588-8b8d-b45e047d5657", "68109c9d-efbe-4962-9e12-aa0faa2fd291",
+        "c20da50f-bc27-42bf-a747-18e1325ed413", "1803cd9e-853c-4aca-8ad5-475d06836cab",
+        "0f0a2611-33ec-4f69-b58c-0820a9eff249", "949fda60-9fb6-4a9b-addf-0b2e7dc3b8f7",
+        "5b3dd7cb-8a07-4872-b50c-d87f8392b296", "057abc99-0e16-472e-ac72-02f2f71a5d53",
+        "3723f9e3-7ce4-4d39-a2ad-ad7593020712", "34e6fcb1-6614-46ff-9d1d-5bf6d4e587d9",
+        "df1dc6ee-5a08-4b54-b9f4-b7afbf7fbdf1", "ce25e30e-ecc4-4b19-9122-467b542f1d5d",
+        "c77e61fa-bcf1-413a-8692-8914a4310bc3", "2726023a-b34b-4e0c-89e1-acd647ab9408",
+        "44b18ef3-62f0-40ef-90a1-daaefb1dc1ed", "ad0f1a63-1767-43ca-8eb1-922801238e1d",
+        "1b2ca0e9-55ba-472a-82f6-33f2bd42e33f", "95dde229-0660-44cb-8696-eb3cf0ab3af4",
+        "e16d21a2-a0d7-445e-890b-423603f706c3", "65f8d02b-d88d-4189-a829-9abfcd5e93f6",
+        "f01dcb60-279b-45b0-bd71-05de50c68a86", "cec6a204-8896-48ee-a390-32e3e5d8951a",
+        "28861bd2-e173-4a46-bfbe-9aef94e3dede", "c8a6d416-2f9e-49ce-ab33-ebdb752a7b3f",
+        "1cdadc40-0f19-4a20-b097-19d7368b6e37", "ef381aac-e2df-471a-945c-0957308db3e4",
+        "60010198-e80c-4def-842b-00d761b94374", "ed1e0697-720e-494f-8636-1017cf124377",
+        "3d569767-bb07-4058-aca1-24dc239f098f", "e98d2569-a8fc-4e2f-bba8-4dafaa66faa4",
+        "118125fb-4ef5-422a-b750-a1a6305a6fd6", "10dafe65-ff11-49b3-a1c2-0c2812709042",
+        "676255b6-bc31-41ad-aa65-728789f9164a", "830a5bd7-7f51-4e50-aa89-0b8739df108c",
+        "29a3fba5-7e6d-4dc7-874c-c58dd01748fe", "cab7255e-97b7-492e-829b-e5d702dd8b2e",
+        "8ae23d2f-7ee8-4993-a03f-df0dec154984", "0fc13b1e-ca16-458d-81ec-2c0d0e9d20ca",
+        "a273b495-c385-4337-8234-1eb0e9273984", "abdaa876-c5bb-41dc-8607-723ed2701066",
+        "07a8fbb7-5d81-4580-b39d-13f1df45e6e6",
     ]  # fmt: skip
-    accepted = (date(2026, 11, 24), date(2026, 11, 25), date(2026, 11, 30))
+    accepted = (date(2026, 11, 24), date(2026, 11, 25), date(2026, 11, 30), date(2026, 12, 7))
     assert all(e.reason and e.added in accepted for e in entries)
 
 
