@@ -17,6 +17,7 @@ from anthropic.types.message_create_params import MessageCreateParamsNonStreamin
 from anthropic.types.messages.batch_create_params import Request
 
 from catalyst.llm.client import (
+    BatchRejectedError,
     Completion,
     ModelCallError,
     ModelError,
@@ -111,10 +112,15 @@ class AnthropicAdapter:
             for name, document in documents.items()
         ]
         try:
-            return self._client.messages.batches.create(requests=requests).id
+            # Never retried: the SDK sends no idempotency key, so a retry after a lost reply could
+            # create a second billed batch. The caller books the spend and decides (ADR 0087).
+            return self._client.with_options(max_retries=0).messages.batches.create(requests=requests).id
         except anthropic.APIStatusError as error:
-            raise ModelCallError(f"Anthropic returned HTTP {error.status_code}: {error.message}") from error
-        except anthropic.APIConnectionError as error:
+            message = f"Anthropic returned HTTP {error.status_code}: {error.message}"
+            if 400 <= error.status_code < 500 and error.status_code != 408:
+                raise BatchRejectedError(message) from error  # clearly refused: no batch exists
+            raise ModelCallError(message) from error  # 408 or 5xx: a batch may exist
+        except anthropic.APIConnectionError as error:  # includes timeouts
             raise ModelCallError(f"could not reach Anthropic: {error}") from error
 
     def batch_ended(self, batch_id: str) -> bool:

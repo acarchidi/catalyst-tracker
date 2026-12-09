@@ -1,6 +1,7 @@
 """Batched model calls (ADR 0087): half price, the cap checked before sending, nothing paid twice."""
 
 import json
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -9,6 +10,7 @@ import pytest
 
 from catalyst.llm.client import (
     BatchPendingError,
+    BatchRejectedError,
     Completion,
     ModelCallError,
     ModelClient,
@@ -44,6 +46,7 @@ class FakeBatcher:
     cancelled: int = 0
     direct_calls: int = 0
     polls: int = 0
+    submit_error: ModelError | None = None  # sending the batch fails
     status_error: bool = False  # the status check fails, as a dropped connection would
     results_error: bool = False  # the results download fails
     on_poll: Callable[[], None] | None = None
@@ -57,6 +60,8 @@ class FakeBatcher:
     def submit_batch(
         self, *, model: str, prompt: Prompt, documents: dict[str, str], max_tokens: int, effort: str | None
     ) -> str:
+        if self.submit_error:
+            raise self.submit_error
         self.submitted.append(dict(documents))
         return f"batch_{len(self.submitted)}"
 
@@ -310,3 +315,28 @@ def test_choosing_stops_at_the_first_request_that_does_not_fit() -> None:
     for document in (big, "c"):
         with pytest.raises(SpendCapReachedError):
             client.run(ROLE, PROMPT, document)
+
+
+def test_a_clear_rejection_releases_the_booking() -> None:
+    client, ledger = _client(FakeBatcher(submit_error=BatchRejectedError("HTTP 400")))
+    summary = client.prefetch(ROLE, PROMPT, ["a"], wait_seconds=600)
+    assert summary.pending == 1
+    assert ledger.spent(ROLE, NOW.date()) == 0  # nothing was created, so nothing is owed
+    with pytest.raises(BatchPendingError):
+        client.run(ROLE, PROMPT, "a")
+
+
+@pytest.mark.parametrize("error", [ModelCallError("HTTP 500"), ModelCallError("could not reach Anthropic")])
+def test_an_uncertain_submit_keeps_the_booking_and_alerts(
+    error: ModelError, caplog: pytest.LogCaptureFixture
+) -> None:
+    client, ledger = _client(FakeBatcher(submit_error=error))
+    with caplog.at_level(logging.INFO, logger="catalyst"):
+        summary = client.prefetch(ROLE, PROMPT, ["a", "b"], wait_seconds=600)
+    assert summary.pending == 2  # the documents wait for the next run
+    assert ledger.spent(ROLE, NOW.date()) > 0  # a batch may exist: it counts against the cap
+    assert any(
+        r.getMessage() == "batch_submit_uncertain" and r.levelno == logging.ERROR for r in caplog.records
+    )
+    with pytest.raises(BatchPendingError):
+        client.run(ROLE, PROMPT, "a")

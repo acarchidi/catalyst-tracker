@@ -87,6 +87,10 @@ def batch_wait_seconds(seconds_left: float | None) -> float:
     return max(0.0, min(BATCH_MAX_WAIT_SECONDS, seconds_left - BATCH_MARGIN_SECONDS))
 
 
+class BatchRejectedError(ModelCallError):
+    """Anthropic clearly refused to create a batch (a 4xx other than 408), so none exists."""
+
+
 class BatchPendingError(ModelError):
     """A batched request got no answer this run (not finished, errored, expired, or cancelled).
 
@@ -402,8 +406,11 @@ class ModelClient:
                 effort=settings.effort,
             )
         except ModelError as error:
-            log_event(_log, "batch_not_submitted", role=role, error=str(error))
-            self._ledger.replace(booking, [])  # nothing was sent, so nothing is owed
+            if isinstance(error, BatchRejectedError):  # clearly refused: no batch exists, nothing is owed
+                log_event(_log, "batch_not_submitted", role=role, error=str(error))
+                self._ledger.replace(booking, [])
+            else:  # the batch may exist and be billed: keep the booking; the documents wait
+                log_alert(_log, "batch_submit_uncertain", role=role, error=str(error))
             return None
         log_event(_log, "batch_submitted", role=role, batch_id=batch_id, requests=len(chosen))
         try:

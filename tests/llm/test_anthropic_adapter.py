@@ -5,13 +5,14 @@ once the owner has created CATALYST_ANTHROPIC_API_KEY (docs/setup.md Part 2).
 """
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 import httpx2
 import pytest
 
 from catalyst.llm.anthropic_adapter import AnthropicAdapter, api_schema
-from catalyst.llm.client import ModelError, ProviderAdapter
+from catalyst.llm.client import BatchRejectedError, ModelError, ProviderAdapter
 from llm.provider_contract import PROMPT, ProviderContract
 
 USAGE = {
@@ -284,3 +285,70 @@ class TestBatchFailures:
         adapter = AnthropicAdapter(api_key="k", transport=httpx2.MockTransport(handler), max_retries=0)
         with pytest.raises(ModelError):
             adapter.batch_results("b")
+
+
+class TestSubmitIsNeverRetried:
+    """A batch may have been created even if the reply was lost, so submit sends exactly once (ADR 0087)."""
+
+    def _submit(
+        self, handler: Callable[[httpx2.Request], httpx2.Response]
+    ) -> tuple[list[httpx2.Request], Exception | None]:
+        seen: list[httpx2.Request] = []
+
+        def counting(request: httpx2.Request) -> httpx2.Response:
+            seen.append(request)
+            return handler(request)
+
+        adapter = AnthropicAdapter(api_key="k", transport=httpx2.MockTransport(counting))  # default retries
+        try:
+            adapter.submit_batch(
+                model="claude-sonnet-5-5", prompt=PROMPT, documents={"r0": "d"}, max_tokens=5, effort=None
+            )
+        except Exception as error:
+            return seen, error
+        return seen, None
+
+    @staticmethod
+    def _error(status: int) -> Callable[[httpx2.Request], httpx2.Response]:
+        body = {"type": "error", "error": {"type": "api_error", "message": "x"}}
+
+        def reply(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(status, json=body, headers={"retry-after-ms": "1"})
+
+        return reply
+
+    def test_a_server_error_is_sent_once_and_is_uncertain(self) -> None:
+        seen, error = self._submit(self._error(500))
+        assert len(seen) == 1
+        assert isinstance(error, ModelError)
+        assert not isinstance(error, BatchRejectedError)
+
+    def test_a_dropped_connection_is_sent_once_and_is_uncertain(self) -> None:
+        def drop(request: httpx2.Request) -> httpx2.Response:
+            raise httpx2.ConnectError("reset", request=request)
+
+        seen, error = self._submit(drop)
+        assert len(seen) == 1
+        assert isinstance(error, ModelError)
+        assert not isinstance(error, BatchRejectedError)
+
+    def test_a_timeout_is_sent_once_and_is_uncertain(self) -> None:
+        def slow(request: httpx2.Request) -> httpx2.Response:
+            raise httpx2.ReadTimeout("slow", request=request)
+
+        seen, error = self._submit(slow)
+        assert len(seen) == 1
+        assert isinstance(error, ModelError)
+        assert not isinstance(error, BatchRejectedError)
+
+    def test_a_408_is_uncertain(self) -> None:
+        seen, error = self._submit(self._error(408))
+        assert len(seen) == 1
+        assert isinstance(error, ModelError)
+        assert not isinstance(error, BatchRejectedError)
+
+    @pytest.mark.parametrize("status", [400, 401, 403, 413, 429])
+    def test_a_4xx_other_than_408_is_a_clear_rejection(self, status: int) -> None:
+        seen, error = self._submit(self._error(status))
+        assert len(seen) == 1
+        assert isinstance(error, BatchRejectedError)
