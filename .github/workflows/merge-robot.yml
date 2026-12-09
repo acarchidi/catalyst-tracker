@@ -1,15 +1,15 @@
 name: Merge robot
 
-# Merges a pull request from a claude/ branch into main once CI and the Claude review
-# have both succeeded on its latest commit (ADR 0007). workflow_run always runs this
+# Merges a pull request from a claude/ branch into main once CI has succeeded on its
+# latest commit (ADR 0007, ADR 0085). workflow_run always runs this
 # file and scripts/merge_gate.py as they are on main, so a pull request cannot change
 # the rules for its own merge. Only pull requests from this repository's own branches, opened
 # by the repository's owner, are merged: the repository is public, and a fork can name its
-# branch claude/ too. Pull requests that change the robot or the review are left for the owner. Add the "hold" label to a pull request to stop the robot merging it.
+# branch claude/ too. Pull requests that change owner paths (the robot, workflows, rule documents, spending caps) are left for master control's separate reviewer (ADR 0085). Add the "hold" label to a pull request to stop the robot merging it.
 
 on:
   workflow_run:
-    workflows: [CI, Claude review]
+    workflows: [CI]
     types: [completed]
 
 permissions: {}

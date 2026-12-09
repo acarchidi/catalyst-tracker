@@ -15,7 +15,7 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "merge_gate.py"
 SHA = "a" * 40
 REPO = "acarchidi/catalyst-tracker"
-REQUIRED = ["Lint, types, tests, migrations", "Dependency audit", "Secret scan", "Claude review"]
+REQUIRED = ["Lint, types, tests, migrations", "Dependency audit", "Secret scan"]
 
 
 def load() -> ModuleType:
@@ -96,27 +96,27 @@ def test_a_missing_required_check_waits(missing: str) -> None:
 
 
 def test_a_running_check_waits() -> None:
-    checks = [*green()[:3], run("Claude review", None)]
+    checks = [*green()[:2], run("Secret scan", None)]
     assert action(pr(), checks) == "wait"
 
 
 @pytest.mark.parametrize("conclusion", ["failure", "skipped", "cancelled", "neutral", "timed_out"])
 def test_anything_but_success_is_not_merged(conclusion: str) -> None:
-    checks = [*green()[:3], run("Claude review", conclusion)]
+    checks = [*green()[:2], run("Secret scan", conclusion)]
     assert action(pr(), checks) == "skip"
 
 
 def test_the_latest_run_of_a_check_counts() -> None:
-    first, second = run("Claude review", "success", 1), run("Claude review", "failure", 2)
-    passed_then_failed = [*green()[:3], first, second]
-    first, second = run("Claude review", "failure", 1), run("Claude review", "success", 2)
-    failed_then_passed = [*green()[:3], first, second]
+    first, second = run("Secret scan", "success", 1), run("Secret scan", "failure", 2)
+    passed_then_failed = [*green()[:2], first, second]
+    first, second = run("Secret scan", "failure", 1), run("Secret scan", "success", 2)
+    failed_then_passed = [*green()[:2], first, second]
     assert action(pr(), passed_then_failed) == "skip"
     assert action(pr(), failed_then_passed) == "merge"
 
 
 def test_a_check_with_the_same_name_from_another_app_does_not_count() -> None:
-    checks = [*green()[:3], run("Claude review", app="someone-elses-app")]
+    checks = [*green()[:2], run("Secret scan", app="someone-elses-app")]
     assert action(pr(), checks) == "wait"
 
 
@@ -158,7 +158,7 @@ def test_changes_to_the_rules_review_or_protected_settings_go_to_the_owner(path:
 
 
 def test_owner_paths_still_wait_for_checks_first() -> None:
-    assert action(pr(), green()[:3], [".github/workflows/ci.yml"]) == "wait"
+    assert action(pr(), green()[:2], [".github/workflows/ci.yml"]) == "wait"
 
 
 @pytest.mark.parametrize("missing", ["headRepository", "headRepositoryOwner", "author"])

@@ -36,8 +36,7 @@
         "required_status_checks": [
           { "context": "Lint, types, tests, migrations", "integration_id": 15368 },
           { "context": "Dependency audit", "integration_id": 15368 },
-          { "context": "Secret scan", "integration_id": 15368 },
-          { "context": "Claude review", "integration_id": 15368 }
+          { "context": "Secret scan", "integration_id": 15368 }
         ]
       }
     }

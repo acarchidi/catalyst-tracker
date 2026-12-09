@@ -1,8 +1,8 @@
-# Issue review: checks before anything reaches the owner (ADR 0055, decision 7)
+# Issue review: checks before anything reaches the owner (ADR 0055, decision 7; made cheaper by ADR 0085)
 
 Owner order, 2026-11-24: "please incorporate a full polishing run into the pre-publication process, make a set of best review practices and have them automatically implemented before handing anything off to me."
 
-Every Monday the session runs this review between building the pages (weekly-issue.md, step 5) and handing them over (step 6). Nothing reaches the owner until every check passes. A failure is fixed in code or in the data, then the issue is built again and the whole review runs again. Live data is never edited by hand. A data fault goes to Master control with its claim ids.
+Every Monday the session runs this review between building the pages (weekly-issue.md, step 5) and handing them over (step 6). Since ADR 0085 the review is cheap: plain-code checks, then a web check of only the entries a plain-code flag check marks as suspect (see part G). Nothing reaches the owner until every check passes. A failure is fixed in code or in the data, then the issue is built again and the whole review runs again. Live data is never edited by hand. A data fault goes to Master control with its claim ids.
 
 `catalyst review-issue` runs the checks marked **(code)**. It prints counts only, writes each finding to a private file, and exits 1 on any failure.
 
@@ -13,7 +13,7 @@ Every Monday the session runs this review between building the pages (weekly-iss
 3. **(code)** The ticker is the common stock: no five-letter symbol ending in W, U, R or Z (a warrant, unit, right or CVR). SEC's `company_tickers_exchange.json` shows the exchange. A company whose only listing is such a symbol needs a person's confirmation, recorded in the review log.
 4. **(code)** The company name is a display name: no EDGAR state suffix ("\DE") and no name in capitals.
 5. **(code)** No listed window has ended. The entry is open.
-6. No entry is an event that a newer filing says already happened, or replaced: a closed deal, a completed submission, a meeting already held. Each "Due" entry is checked against the company's newer filings and news.
+6. No entry is an event that a newer filing says already happened, or replaced: a closed deal, a completed submission, a meeting already held. Only entries the flag check in part G marks as suspect are checked against newer filings and news.
 7. **(code)** No event appears twice. The free issue holds nothing past its 30 days.
 
 ## B. Copy
@@ -55,19 +55,21 @@ Every Monday the session runs this review between building the pages (weekly-iss
    - advice words
 8. No list of three adjectives. Check against Wikipedia's "Signs of AI writing" guide (WikiProject AI Cleanup).
 
-## F. Image (with the note)
+## F. Image (dropped)
 
-1. It is a 1600×900 PNG titled "Catalyst Tracker: next 30 days", with the issue date.
-2. It shows the 30 days the free issue's "Due" section covers.
-3. The note's highlights are drawn large, each with company, drug, indication and date, as a bar across its window.
-4. The other free entries inside those 30 days are small muted markers labelled with their ticker.
-5. Its highlights and dates match the note and the issue.
-6. No label overlaps another. The text is readable on a phone.
-7. It holds no advice wording.
+The timeline image is no longer made (ADR 0085). The note goes out as text.
 
-## G. Fresh-eyes reviewer
+## G. Flag check, then web check of flagged entries only
 
-An Opus subagent with a fresh context reads both pages, the note and the image. It reads as a skeptical biotech investor and as a copy editor, and lists every factual, naming, grammar or credibility problem. Each finding is checked against the full stored quote before anyone acts on it: link fragments show only the first and last words of a quote, and readers misjudge those. Real findings are fixed in code or sent to Master control. The build, checks A–F and the reviewer then run again. At most two rounds. If the issue still fails, the page shows a one-line hold reason in place of the copy buttons.
+This replaces the full fresh-eyes reviewer and the news check of every Due entry. A plain-code check over the export and the built issues flags an entry when:
+
+1. its window has ended;
+2. its only source is older than 90 days;
+3. its company name is stale (the company changed its name, or the name shows an EDGAR suffix);
+4. a deal date in it has passed; or
+5. it is a duplicate of another entry.
+
+Only the flagged entries are searched on the web. Each finding is checked against the full stored quote before anyone acts on it: link fragments show only the first and last words of a quote, and readers misjudge those. Real findings are fixed in code or sent to Master control, and the build and checks then run again, at most two rounds. No Opus reviewer runs unless something still looks wrong after that. If the issue still fails, the page shows a one-line hold reason in place of the copy buttons.
 
 ## H. The top line
 

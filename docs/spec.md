@@ -164,7 +164,7 @@ Collection and publishing are plain code; AI agents handle reading, judging, and
 | Analyst | Drafts benchmarks, market-size estimates, and catalyst-scenario inputs | Published data, published literature | Publish; all drafts go to review in v1 |
 | Marketing and outreach | Drafts the weekly newsletter, notes to named people (journalists, newsletter writers, podcast hosts, investor communities), directory submissions, and public-page text, all from published data; no social posts for now (owner decision 2026-10-17; ADR 0020), apart from the Phase 9 X feed, which plain code fills from a template (ADR 0029). The weekly digest is not drafted by this agent: plain code computes it from published records (ADR 0047), and the owner publishes each issue on Substack by hand (ADR 0049) | Published data; contact pages fetched by collectors | Send, post, or submit anything; a plain-code sender acts only on text you approved word for word |
 | Developer | Claude Code sessions you start, building features as pull requests; there is no always-on coding agent in v1 | Code repository, staging | Merge to main itself, except its own owner-path pull requests under ADR 0036, or touch production; a merge workflow merges its other pull requests after CI and the reviewer agent pass |
-| Build overseer | A GitHub Actions job on every pull-request event and once a day: checks that each pull request does one of the next roadmap items (ADR 0033) and follows `AGENTS.md`, finds stuck or drifting work, and keeps a pinned "Build status" issue listing what each building agent is doing (owner decision 2026-10-17; ADR 0019) | Repository, pull requests, CI results (read-only; the model answers in JSON and a plain-code script acts) | Push code, approve, or merge; the script may comment, fail the "Overseer" check, add or remove only its own `overseer-hold` label, re-run a failed CI job once, and open an issue for a decision that is yours |
+| Build overseer | Removed 2026-12-09 (ADR 0085): no paid overseer runs; plain-code checks and the coding agent replace it | None | None |
 | Competitor research (after v1) | Weekly report on competitors' changed public pages and new entrants, plus ranked feature ideas for the owner (ADR 0024) | Changed text from dated copies of competitors' public pages, collected by plain code | Browse, call tools, or add roadmap items; ideas wait for the owner |
 | CFO (after v1) | Monthly profit and loss, cost per subscriber, churn, runway, and budget versus actual, explained in plain English; drafts cost and price proposals (ADR 0024) | Numbers computed by plain code from Stripe (read-only key), model spend, and owner-entered costs | Pay, refund, change prices or caps, move money, or connect to a bank |
 | Suggestions reviewer (after v1) | Daily: scores grouped user feature suggestions against the roadmap and spec and forwards only new, allowed, high-return ideas to you in one issue; nothing on a day with none (owner request 2026-10-18; ADR 0031) | Suggestion text grouped by plain code, the roadmap, the spec | Any tool; change the roadmap; reply to users |
@@ -389,7 +389,7 @@ Every component is documented for both people and agents, and the data schemas a
 
 - **Tests:** unit tests; contract tests on the API and on each `ModelClient` adapter; recorded-document tests for every extractor; prompt evaluations with minimum scores.
 - **Continuous integration** on every pull request: lint (ruff, eslint), strict type checks (pyright, tsc), tests, evaluation gate, dependency audit, secret scan.
-- **Review:** the developer agent opens pull requests; a separate reviewer agent and CI check them, and a merge workflow merges them once both pass. Checkpoints are previewed to you without stopping work. You merge changes to the merge workflow or the review yourself. No direct pushes to main.
+- **Review:** the developer agent opens pull requests; CI (tests, dependency audit, secret scan) checks them, and a merge workflow merges them once those pass. Changes to the merge rules, the rule documents, or spending caps get one separate reviewer subagent before the coding agent merges them (ADR 0085). Checkpoints are previewed to you without stopping work. No direct pushes to main.
 - **Environments:** development, staging, production. Database migrations run on a staging copy first.
 
 ### Operations and security
@@ -477,7 +477,6 @@ These are starting defaults; the evaluation harness decides each role's model on
 | Analyst drafts (benchmarks, market size, scenario inputs) | Opus-class | Hardest reasoning, low volume, every draft reviewed |
 | Research assistant | Sonnet-class | Speed and cost per question |
 | Orchestrator | Sonnet-class | Routing, not judgment; plain-code rules choose its actions |
-| Build overseer | Opus-class, on the review's key | Judges alignment across pull requests; one run per event plus a daily sweep |
 | Marketing and outreach drafts | Sonnet-class | Short drafts from published data; every item reviewed |
 
 **Cost guardrails:** each role has a daily spend cap in the config file. A role that reaches its cap stops and alerts you; it never switches to a pricier model on its own.
@@ -502,7 +501,7 @@ These go into `AGENTS.md` word for word. Test-driven development is the core, wi
 | Prompt evaluations as tests | Any prompt or model change re-runs the gold-set evaluation; CI blocks a drop in field accuracy. |
 | Tests are not loosened to pass | A pull request that edits an existing test must say why; the reviewer rejects any change that weakens a check. |
 | Small pull requests | One roadmap item each, ideally under 400 changed lines, with a plain-English summary, test results, and risks written for you. |
-| Protected main branch | CI and the reviewer agent must pass before a merge; no direct pushes; changes to verification, the publish gate, auth, billing, or migrations get an Opus-class review. On GitHub's free plan the merge workflow enforces this for its own merges; a repository ruleset can enforce it for everyone on a paid plan. |
+| Protected main branch | CI (lint, types, tests, dependency audit, secret scan) must pass before a merge; no direct pushes; changes to verification, the publish gate, auth, billing, or migrations get a separate reviewer subagent, on Opus for the publish gate, verification, merge rules, or spending caps (ADR 0085). On GitHub's free plan the merge workflow enforces this for its own merges; a repository ruleset can enforce it for everyone on a paid plan. |
 | Strict types and auto-formatting | Strict pyright and tsc; ruff and prettier run on every commit through pre-commit hooks. |
 | Schema-first, reversible migrations | Change the Pydantic model, generate the migration, test the rollback; never edit production data by hand. |
 | Idempotent jobs | Re-running any collector or extractor creates no duplicates, so every job is safe to retry. |
