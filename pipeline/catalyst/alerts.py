@@ -336,14 +336,13 @@ def _spend_alert(role: str, spent: Decimal, cap: Decimal) -> dict[str, Any]:
     body = [
         f"The {role} role has spent ${spent:.2f} of its ${cap:.2f} daily cap today (New York time).",
         "",
-        "It stops by itself near the cap, when its next call could pass it, and starts again "
-        "after midnight, New York time. "
-        "It never switches to a pricier model.",
+        "That is past the cap. A role stops by itself at its cap, so spending past it should not "
+        "happen. Reaching the cap is normal and raises no issue; this is a fault.",
         "",
-        "What to do: nothing if this is rare. If it happens most days, the cap may be too low for "
-        "the work. Raising it is your decision (config/models.toml).",
+        "What to do: tell the coding agent. Raising the cap is your decision (config/models.toml), "
+        "but it would not fix this.",
     ]
-    title = f"The {role} role reached its daily spending cap"
+    title = f"The {role} role spent past its daily spending cap"
     return {"key": f"spend-cap:{role}", "title": title, "body": "\n".join(body), "escalate_at": None}
 
 
@@ -370,12 +369,13 @@ def build_alerts(
             solved.append({"key": f"job-failed:{run.name}", "comment": clean})
         if run.name == "sample-check":
             issues += _sample_alerts(_mapping(run.summary))
-    for role, (spent, cap, smallest_call) in sorted((spend or {}).items()):
+    for role, (spent, cap, _smallest_call) in sorted((spend or {}).items()):
         if cap == 0:  # switched off with a $0 cap (owner, 2026-12-09): nothing to report
             continue
-        # The model client stops a role when its next call could pass the cap, which can be well
-        # under the share for a role whose calls are large next to its cap (ADR 0022).
-        if spent >= cap * limits.spend_share_of_cap or spent + smallest_call > cap:
+        # Reaching a cap, or stopping short of it because the next call could pass it, is the normal
+        # end of a run and raises nothing (owner, 2026-12-09; ADR 0085). Only spending past the cap
+        # is a fault. `spend_share_of_cap` and `smallest_call` are therefore no longer used here.
+        if spent > cap:
             issues.append(_spend_alert(role, spent, cap))
         else:
             comment = f"Solved: the {role} role is back under its daily cap (${spent:.2f} of ${cap:.2f})."

@@ -186,18 +186,40 @@ def test_a_skipped_or_cancelled_step_neither_alerts_nor_closes() -> None:
     assert plan["solved"] == []
 
 
-def test_a_role_near_its_cap_alerts_and_a_role_under_it_is_solved() -> None:
+def test_a_role_over_its_cap_alerts_and_a_role_under_it_is_solved() -> None:
+    """Owner decision 2026-12-09 (ADR 0085): only spending past a cap is a fault worth an issue."""
     spend = {
-        "extractor": RoleSpend(Decimal("1.85"), Decimal("2.00"), Decimal("0.16")),
+        "extractor": RoleSpend(Decimal("2.05"), Decimal("2.00"), Decimal("0.16")),
         "verifier": RoleSpend(Decimal("0.10"), Decimal("2.00"), Decimal("0.16")),
     }
     plan = build_alerts([], spend, LIMITS, RUN_URL)
     assert _keys(plan) == ["spend-cap:extractor"]
     body = plan["issues"][0]["body"]
-    assert "$1.85 of its $2.00 daily cap" in body
+    assert "$2.05 of its $2.00 daily cap" in body
     assert "config/models.toml" in body
     assert plan["issues"][0]["escalate_at"] is None
     assert [s["key"] for s in plan["solved"]] == ["spend-cap:verifier"]
+
+
+def test_a_role_exactly_at_its_cap_raises_no_alert() -> None:
+    """Reaching the cap is the normal end of a run (owner, 2026-12-09; ADR 0085)."""
+    spend = {"extractor": RoleSpend(Decimal("2.00"), Decimal("2.00"), Decimal("0.16"))}
+    plan = build_alerts([], spend, LIMITS, RUN_URL)
+    assert plan["issues"] == []
+
+
+def test_a_role_at_ninety_percent_of_its_cap_raises_no_alert() -> None:
+    spend = {"extractor": RoleSpend(Decimal("1.80"), Decimal("2.00"), Decimal("0.16"))}
+    plan = build_alerts([], spend, LIMITS, RUN_URL)
+    assert plan["issues"] == []
+
+
+def test_a_role_back_under_its_cap_closes_the_open_alert() -> None:
+    spend = {"extractor": RoleSpend(Decimal("0.00"), Decimal("2.00"), Decimal("0.16"))}
+    plan = build_alerts([], spend, LIMITS, RUN_URL)
+    assert plan["issues"] == []
+    assert [s["key"] for s in plan["solved"]] == ["spend-cap:extractor"]
+    assert "back under its daily cap" in plan["solved"][0]["comment"]
 
 
 def test_a_role_switched_off_with_a_zero_cap_raises_no_alert_and_no_solved_note() -> None:
@@ -208,11 +230,10 @@ def test_a_role_switched_off_with_a_zero_cap_raises_no_alert_and_no_solved_note(
     assert plan["solved"] == []
 
 
-def test_a_role_with_no_room_for_one_more_call_has_reached_its_cap() -> None:
-    # The model client stops a role when its next call could pass the cap: here $0.10 + $0.16 > $0.25,
-    # though $0.10 is far under 90% of the cap (ADR 0022's small caps).
+def test_a_role_with_no_room_for_one_more_call_raises_no_alert() -> None:
+    # The model client stops such a role before its cap; that is its normal end, not a fault.
     spend = {"outcome": RoleSpend(Decimal("0.10"), Decimal("0.25"), Decimal("0.16"))}
-    assert _keys(build_alerts([], spend, LIMITS, RUN_URL)) == ["spend-cap:outcome"]
+    assert build_alerts([], spend, LIMITS, RUN_URL)["issues"] == []
 
 
 def test_parse_run_reads_the_summary_file(tmp_path: Path) -> None:
