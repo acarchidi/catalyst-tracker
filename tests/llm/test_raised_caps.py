@@ -59,19 +59,14 @@ def test_the_file_takes_a_dated_cap_written_as_toml_dates(tmp_path: Path) -> Non
     assert load_config(path).roles["extractor"].cap_on(LAST_DAY) == Decimal(8)
 
 
-def test_the_committed_raise_is_what_the_owner_allowed_and_ends_on_2026_12_08() -> None:
-    """Owner's written OK, 2026-11-23: extractor, and verifier if needed, at most $8 a day to 2026-12-08."""
+def test_the_committed_file_has_no_raised_caps_and_its_daily_caps_fit_the_owner_s_budget() -> None:
+    """The $8 and $4 raises ended on 2026-12-08 and were removed; owner, 2026-12-09: about $1.50 a day."""
     roles = load_config(DEFAULT_CONFIG_PATH).roles
-    assert roles["extractor"].cap_on(date(2026, 11, 24)) == Decimal("8.00")
-    assert roles["verifier"].cap_on(date(2026, 11, 24)) == Decimal("4.00")
-    for name, role in roles.items():
-        for raised in role.raised_caps:
-            assert name in {"extractor", "verifier"}, name
-            assert raised.cap_usd <= Decimal(8)
-            assert raised.last_day <= LAST_DAY
+    for role in roles.values():
+        assert not role.raised_caps
+        assert role.cap_on(date(2026, 11, 24)) == role.daily_cap_usd
         assert role.cap_on(date(2026, 12, 9)) == role.daily_cap_usd
-    assert roles["extractor"].daily_cap_usd == Decimal("2.00")
-    assert roles["verifier"].daily_cap_usd == Decimal("2.00")
+    assert sum(role.daily_cap_usd for role in roles.values()) <= Decimal("1.60")  # at most $50 / 31 days
 
 
 class _Reached(Exception):
@@ -116,5 +111,14 @@ def test_the_client_stops_at_the_cap_of_the_calls_own_new_york_day() -> None:
 
 def test_the_spending_alert_compares_with_the_days_own_cap(engine: Engine) -> None:
     config = load_config(DEFAULT_CONFIG_PATH)
+    extractor = config.roles["extractor"]
+    raised = RaisedCap(
+        cap_usd=Decimal("8.00"), first_day=date(2026, 11, 24), last_day=LAST_DAY, approved="owner, 2026-11-23"
+    )
+    config = config.model_copy(
+        update={
+            "roles": {**config.roles, "extractor": extractor.model_copy(update={"raised_caps": (raised,)})}
+        }
+    )
     assert spend_today(engine, config, date(2026, 11, 30))["extractor"].cap == Decimal("8.00")
-    assert spend_today(engine, config, date(2026, 12, 9))["extractor"].cap == Decimal("2.00")
+    assert spend_today(engine, config, date(2026, 12, 9))["extractor"].cap == extractor.daily_cap_usd

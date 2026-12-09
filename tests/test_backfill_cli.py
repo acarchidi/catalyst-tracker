@@ -1,7 +1,8 @@
 """The backfill's commands (ADR 0065): a stop at a cap or the time limit ends a backfill run cleanly."""
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -14,6 +15,7 @@ from catalyst.collectors.sec.backfill import BackfillReport
 from catalyst.extract.filings import FilingReport
 from catalyst.extract.indicate import IndicationReport
 from catalyst.extract.run import ExtractionReport
+from catalyst.llm.config import RaisedCap, load_config
 from catalyst.publish.indication import IndicationWrites
 from catalyst.publish.run import DecisionReport
 from catalyst.publish.sanity import SafeReport
@@ -137,6 +139,19 @@ def _record_the_reading_order(monkeypatch: pytest.MonkeyPatch, credit: bool) -> 
 
     monkeypatch.setattr(cli, "extract_documents", extract)
     monkeypatch.setattr(cli, "read_filings", filings)
+    if credit:  # the committed file no longer has the raised caps that made the credit show (2026-12-09)
+        raised = RaisedCap(
+            cap_usd=Decimal(8),
+            first_day=date(2026, 11, 24),
+            last_day=date(2026, 12, 8),
+            approved="owner, 2026-11-23",
+            filings_share=Decimal("0.5"),
+            filings_approved="owner, 2026-11-25",
+        )
+        config = load_config()
+        extractor = config.roles["extractor"].model_copy(update={"raised_caps": (raised,)})
+        with_raise = config.model_copy(update={"roles": {**config.roles, "extractor": extractor}})
+        monkeypatch.setattr(cli, "load_config", lambda *_a: with_raise)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
     monkeypatch.setattr(cli, "credit_holds", lambda *_a: credit)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
     return order
 

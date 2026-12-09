@@ -241,3 +241,20 @@ def test_a_role_without_an_input_limit_sends_any_size() -> None:
     client = ModelClient(config, {"fake": adapter}, InMemoryLedger(), now=lambda: NOW)
     client.run("verifier", PROMPT, "x" * 200_000)
     assert adapter.models_requested == ["claude-sonnet-5-5"]
+
+
+def test_a_role_switched_off_with_a_zero_cap_refuses_every_call_and_alerts(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Owner decision 2026-12-09: a $0 cap is the normal at-cap stop, with no call to the provider."""
+    config = CONFIG.model_copy(
+        update={
+            "roles": {"extractor": CONFIG.roles["extractor"].model_copy(update={"daily_cap_usd": Decimal(0)})}
+        }
+    )
+    adapter = FakeAdapter(replies=[_completion()])
+    client = ModelClient(config, {"fake": adapter}, InMemoryLedger(), now=lambda: NOW)
+    with caplog.at_level(logging.INFO, logger="catalyst"), pytest.raises(SpendCapReachedError):
+        client.run("extractor", PROMPT, "any document")
+    assert adapter.models_requested == []
+    assert any("spend_cap_reached" in record.getMessage() for record in caplog.records)
