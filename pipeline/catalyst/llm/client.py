@@ -5,11 +5,12 @@ provider adapter, record the call and its cost, then return the output only if i
 against the prompt's JSON Schema. The client never retries on another model.
 """
 
+import hashlib
 import json
 import logging
 import math
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -20,7 +21,7 @@ from jsonschema import Draft202012Validator
 
 from catalyst.llm.config import ModelConfig
 from catalyst.llm.ledger import SpendLedger, new_york_day
-from catalyst.llm.pricing import TokenUsage, cost_usd
+from catalyst.llm.pricing import BATCH_PRICE_FACTOR, TokenUsage, cost_usd
 from catalyst.llm.prompts import Prompt
 from catalyst.logs import log_alert, log_event
 from catalyst.schemas import ModelCall, ModelCallStatus
@@ -29,6 +30,11 @@ CHARS_PER_TOKEN_ESTIMATE = 3  # deliberately low, so the worst-case estimate is 
 # For a role's input limit: an ordinary estimate for English text, so the limit means what it says.
 # The cap check above stays on its own, more cautious estimate (ADR 0038).
 CHARS_PER_INPUT_TOKEN = 4
+
+BATCH_POLL_SECONDS = 20.0
+BATCH_MAX_WAIT_SECONDS = 15 * 60.0  # one stage waits no longer than this for its batch
+BATCH_MARGIN_SECONDS = 3 * 60.0  # kept back from a stage's time for cancelling and storing answers
+CANCEL_GRACE_SECONDS = 120.0  # how long to wait for a cancelled batch to settle, so what finished is kept
 
 _log = logging.getLogger(__name__)
 
@@ -72,6 +78,20 @@ class InputTooLargeError(ModelError):
         self.limit = limit
 
 
+def batch_wait_seconds(seconds_left: float | None) -> float:
+    """How long a stage may wait for its batch: what is left of its time, less a margin, up to a limit."""
+    if seconds_left is None:
+        return BATCH_MAX_WAIT_SECONDS
+    return max(0.0, min(BATCH_MAX_WAIT_SECONDS, seconds_left - BATCH_MARGIN_SECONDS))
+
+
+class BatchPendingError(ModelError):
+    """A batched request got no answer this run (not finished, errored, expired, or cancelled).
+
+    Nothing was billed for it; the document is left for the next run (ADR 0087).
+    """
+
+
 class SpendCapReachedError(Exception):
     """The role has reached its daily spend cap. It stops; it never moves to another model."""
 
@@ -97,6 +117,39 @@ class ProviderAdapter(Protocol):
     ) -> Completion:
         """Send one prompt and document; return the answer text, or raise a `ModelError`."""
         ...
+
+
+class BatchAdapter(Protocol):
+    """An adapter that can also send many requests of one prompt as a discounted batch (ADR 0087)."""
+
+    def submit_batch(
+        self, *, model: str, prompt: Prompt, documents: Mapping[str, str], max_tokens: int, effort: str | None
+    ) -> str:
+        """Send one request per `custom_id: document`; return the batch id."""
+        ...
+
+    def batch_ended(self, batch_id: str) -> bool:
+        """Whether the batch has finished (including after a cancel)."""
+        ...
+
+    def batch_results(self, batch_id: str) -> dict[str, Completion | ModelError | None]:
+        """Per request: its completion, its billed failure, or None (errored, expired, cancelled)."""
+        ...
+
+    def cancel_batch(self, batch_id: str) -> None:
+        """Ask for the rest of the batch to be cancelled."""
+        ...
+
+
+@dataclass
+class BatchSummary:
+    """What one `prefetch` did, for the job's log."""
+
+    submitted: int = 0
+    answered: int = 0
+    pending: int = 0  # no answer this run; left for the next one
+    over_cap: int = 0  # not sent, because the role's cap could not cover them
+    timed_out: bool = False
 
 
 @dataclass(frozen=True)
@@ -128,12 +181,24 @@ class ModelClient:
         adapters: Mapping[str, ProviderAdapter],
         ledger: SpendLedger,
         now: Callable[[], datetime] = _utc_now,
+        *,
+        batch: bool = False,
+        sleep: Callable[[float], None] = time.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
-        """Create a client; `now` is replaceable for tests."""
+        """Create a client; `now`, `sleep` and `monotonic` are replaceable for tests.
+
+        With `batch`, `prefetch` sends work that can wait through the discounted batch API (ADR 0087).
+        """
         self._config = config
         self._adapters = adapters
         self._ledger = ledger
         self._now = now
+        self._batch = batch
+        self._sleep = sleep
+        self._monotonic = monotonic
+        # Answers (or the reason for none) that a batch brought back, handed out by `run`.
+        self._answers: dict[tuple[str, str, str, str], ModelResult | Exception] = {}
 
     def run(self, role: str, prompt: Prompt, document: str) -> ModelResult:
         """Run `prompt` on `document` as `role` and return the validated answer."""
@@ -142,6 +207,11 @@ class ModelClient:
         estimated = math.ceil(len(document) / CHARS_PER_INPUT_TOKEN)
         if limit is not None and estimated > limit:
             raise InputTooLargeError(role, estimated, limit)
+        answer = self._answers.pop(_answer_key(role, prompt, document), None)
+        if isinstance(answer, ModelResult):
+            return answer  # already recorded, at the batch price, when the batch's results arrived
+        if answer is not None:
+            raise answer
         started_at = self._now()
         worst_case = self._check_cap(role, prompt, document, started_at)
         adapter = self._adapters[settings.provider]
@@ -192,6 +262,179 @@ class ModelClient:
             call_id=call.id,
         )
 
+    @property
+    def batching(self) -> bool:
+        """Whether `prefetch` sends work through the batch API."""
+        return self._batch
+
+    def prefetch(
+        self, role: str, prompt: Prompt, documents: Sequence[str], *, wait_seconds: float
+    ) -> BatchSummary:
+        """Answer `documents` for `role` as one batch at half price, for `run` to hand out later.
+
+        Each request's worst case (at the batch price) must fit under the role's remaining daily cap
+        or it is not sent. The batch is polled for at most `wait_seconds`; then the rest is
+        cancelled and left for the next run. Each answer is costed and recorded when it arrives.
+        Afterwards `run` on any of these documents returns the answer, or raises the reason it has
+        none; it never makes a full-price call for them. Without `batch`, this does nothing.
+        """
+        summary = BatchSummary()
+        settings = self._config.roles[role]
+        adapter = self._adapters[settings.provider]
+        if not self._batch or not hasattr(adapter, "submit_batch"):
+            return summary
+        batcher: BatchAdapter = adapter  # pyright: ignore[reportAssignmentType]
+        limit = self._config.max_input_tokens(role)
+        wanted: dict[tuple[str, str, str, str], str] = {}
+        for document in documents:
+            too_large = limit is not None and math.ceil(len(document) / CHARS_PER_INPUT_TOKEN) > limit
+            if not too_large:  # `run` raises for these, as it always did
+                wanted.setdefault(_answer_key(role, prompt, document), document)
+        started_at = self._now()
+        chosen = self._within_cap(role, prompt, wanted, started_at, summary)
+        if not chosen:
+            return summary
+        pending = BatchPendingError(f"{role}: no batch answer this run; the next run tries again")
+        keys = [key for key, _ in chosen.values()]
+        began = time.monotonic()
+        if wait_seconds > 0:
+            summary.submitted = len(chosen)
+            outcomes = self._send(role, prompt, batcher, chosen, wait_seconds, summary)
+        else:  # no time left to wait for a batch: send nothing, leave the work
+            outcomes = None
+        if outcomes is None:
+            for key in keys:
+                self._answers[key] = pending
+            summary.pending = len(chosen)
+            return summary
+        for name, (key, _) in chosen.items():
+            outcome = outcomes.get(name)
+            if outcome is None:
+                self._answers[key] = pending
+                summary.pending += 1
+                continue
+            self._answers[key] = self._collect(role, prompt, outcome, started_at, began)
+            summary.answered += isinstance(self._answers[key], ModelResult)
+        log_event(_log, "batch_collected", role=role, **vars(summary))
+        return summary
+
+    def _within_cap(
+        self,
+        role: str,
+        prompt: Prompt,
+        wanted: dict[tuple[str, str, str, str], str],
+        at: datetime,
+        summary: BatchSummary,
+    ) -> dict[str, tuple[tuple[str, str, str, str], str]]:
+        """Pick the requests whose worst cases, at the batch price, fit the role's remaining cap."""
+        settings = self._config.roles[role]
+        day = new_york_day(at)
+        room = settings.cap_on(day) - self._ledger.spent(role, day)
+        chosen: dict[str, tuple[tuple[str, str, str, str], str]] = {}
+        for key, document in wanted.items():
+            worst_case = self._worst_case(role, prompt, document) * BATCH_PRICE_FACTOR
+            if worst_case > room:
+                self._answers[key] = SpendCapReachedError(
+                    f"{role} has no room under its ${settings.cap_on(day)} daily cap for the next "
+                    f"batched request (up to ${worst_case}). Stopping until tomorrow (New York time)."
+                )
+                summary.over_cap += 1
+                continue
+            room -= worst_case
+            chosen[f"r{len(chosen)}"] = (key, document)
+        if summary.over_cap:
+            log_alert(_log, "spend_cap_reached", role=role, batch_requests_left_out=summary.over_cap)
+        return chosen
+
+    def _send(
+        self,
+        role: str,
+        prompt: Prompt,
+        adapter: BatchAdapter,
+        chosen: dict[str, tuple[tuple[str, str, str, str], str]],
+        wait_seconds: float,
+        summary: BatchSummary,
+    ) -> dict[str, Completion | ModelError | None] | None:
+        """Submit, wait (at most `wait_seconds`, then cancel), and fetch the results; None if none can be."""
+        settings = self._config.roles[role]
+        sent = self._monotonic()
+        try:
+            batch_id = adapter.submit_batch(
+                model=settings.model,
+                prompt=prompt,
+                documents={name: document for name, (_, document) in chosen.items()},
+                max_tokens=settings.max_tokens,
+                effort=settings.effort,
+            )
+        except ModelError as error:
+            log_event(_log, "batch_not_submitted", role=role, error=str(error))
+            return None
+        log_event(_log, "batch_submitted", role=role, batch_id=batch_id, requests=len(chosen))
+        try:
+            ended = self._wait(adapter, batch_id, sent + wait_seconds)
+            if not ended:  # stop paying for work we cannot collect in time; what finished stays billed
+                summary.timed_out = True
+                adapter.cancel_batch(batch_id)
+                ended = self._wait(adapter, batch_id, self._monotonic() + CANCEL_GRACE_SECONDS)
+        except BaseException:
+            adapter.cancel_batch(batch_id)  # never leave a batch running that nobody will collect
+            raise
+        if not ended:
+            log_alert(_log, "batch_not_collected", role=role, batch_id=batch_id)
+            return None
+        return adapter.batch_results(batch_id)
+
+    def _wait(self, adapter: BatchAdapter, batch_id: str, until: float) -> bool:
+        while not adapter.batch_ended(batch_id):
+            if self._monotonic() >= until:
+                return False
+            self._sleep(BATCH_POLL_SECONDS)
+        return True
+
+    def _collect(
+        self,
+        role: str,
+        prompt: Prompt,
+        outcome: Completion | ModelError,
+        started_at: datetime,
+        started: float,
+    ) -> ModelResult | Exception:
+        """Record one batched answer at the batch price and check it as `run` checks a direct one."""
+        settings = self._config.roles[role]
+
+        def record(
+            model: str, usage: TokenUsage, request_id: str | None, status: ModelCallStatus
+        ) -> ModelCall:
+            return self._record(
+                role, settings.provider, model, prompt, usage, started, started_at, request_id, status,
+                price_factor=BATCH_PRICE_FACTOR,
+            )  # fmt: skip
+
+        if isinstance(outcome, ModelError):
+            record(settings.model, outcome.usage, None, _status(outcome))
+            return outcome
+        if outcome.model != settings.model:
+            record(outcome.model, outcome.usage, outcome.request_id, ModelCallStatus.MODEL_SWITCHED)
+            return ModelSwitchedError(f"{role}: asked for {settings.model}, got {outcome.model}")
+        try:
+            data = _validated(outcome.text, prompt)
+        except ModelOutputInvalidError as error:
+            record(outcome.model, outcome.usage, outcome.request_id, ModelCallStatus.INVALID_OUTPUT)
+            return error
+        call = record(outcome.model, outcome.usage, outcome.request_id, ModelCallStatus.OK)
+        return ModelResult(
+            data=data,
+            provider=settings.provider,
+            model=outcome.model,
+            prompt_id=prompt.id,
+            prompt_version=prompt.version,
+            usage=outcome.usage,
+            cost_usd=call.cost_usd,
+            latency_ms=call.latency_ms,
+            request_id=outcome.request_id,
+            call_id=call.id,
+        )
+
     def model_for(self, role: str) -> str:
         """Return the model `role` is configured to call."""
         return self._config.roles[role].model
@@ -199,11 +442,7 @@ class ModelClient:
     def _check_cap(self, role: str, prompt: Prompt, document: str, at: datetime) -> Decimal:
         """Stop if the next call could take the role past its cap; return that call's worst-case cost."""
         settings = self._config.roles[role]
-        characters = len(prompt.system) + len(document) + len(json.dumps(prompt.output_schema))
-        worst_case = cost_usd(
-            self._config.pricing[settings.model],
-            TokenUsage(input=math.ceil(characters / CHARS_PER_TOKEN_ESTIMATE), output=settings.max_tokens),
-        )
+        worst_case = self._worst_case(role, prompt, document)
         day = new_york_day(at)
         spent, cap = self._ledger.spent(role, day), settings.cap_on(day)  # a dated raise, or the usual cap
         if spent + worst_case > cap:
@@ -213,6 +452,15 @@ class ModelClient:
                 f"${worst_case}. Stopping until tomorrow (New York time)."
             )
         return worst_case
+
+    def _worst_case(self, role: str, prompt: Prompt, document: str) -> Decimal:
+        """Return a call's worst-case cost at full price: a low-ball token estimate in, `max_tokens` out."""
+        settings = self._config.roles[role]
+        characters = len(prompt.system) + len(document) + len(json.dumps(prompt.output_schema))
+        return cost_usd(
+            self._config.pricing[settings.model],
+            TokenUsage(input=math.ceil(characters / CHARS_PER_TOKEN_ESTIMATE), output=settings.max_tokens),
+        )
 
     def _cost(self, model: str, usage: TokenUsage) -> Decimal:
         """Cost at the model's price; a model with no configured price is costed at the highest one."""
@@ -233,9 +481,10 @@ class ModelClient:
         request_id: str | None,
         status: ModelCallStatus,
         cost: Decimal | None = None,
+        price_factor: Decimal = Decimal(1),
     ) -> ModelCall:
         if cost is None:
-            cost = self._cost(model, usage)
+            cost = self._cost(model, usage) * price_factor
         call = ModelCall(
             role=role,
             provider=provider,
@@ -256,6 +505,10 @@ class ModelClient:
         self._ledger.record(call)
         log_event(_log, "model_call", **call.model_dump(mode="json", exclude={"id"}))
         return call
+
+
+def _answer_key(role: str, prompt: Prompt, document: str) -> tuple[str, str, str, str]:
+    return (role, prompt.id, prompt.version, hashlib.sha256(document.encode()).hexdigest())
 
 
 def _status(error: ModelError) -> ModelCallStatus:

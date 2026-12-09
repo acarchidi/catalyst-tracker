@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from enum import StrEnum
@@ -82,6 +82,27 @@ class Extraction:
 def model_input(text: str, published: date) -> str:
     """Return what the model reads: the publication date, then the document text."""
     return f"Publication date: {published.isoformat()}\n\n{text}"
+
+
+def prefetch_extractions(
+    client: ModelClient,
+    readings: Sequence[tuple[str, date, str | None]],
+    *,
+    wait_seconds: float,
+    role: str = ROLE,
+    prompt_ref: tuple[str, str] = EXTRACTOR_PROMPT,
+) -> None:
+    """Send the readings `(text, published, visible)` as one half-price batch (ADR 0087).
+
+    The model input is built exactly as `extract_catalysts` builds it, so each later call finds its
+    answer. Without batching on the client, this does nothing and every call is made directly.
+    """
+    if client.batching and readings:
+        documents = [
+            model_input(text if visible is None else visible, published)
+            for text, published, visible in readings
+        ]
+        client.prefetch(role, load_prompt(*prompt_ref), documents, wait_seconds=wait_seconds)
 
 
 def has_words(quote: str, words: str) -> bool:

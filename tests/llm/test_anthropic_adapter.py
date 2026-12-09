@@ -173,3 +173,79 @@ def test_a_missing_api_key_is_a_setup_error(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "must-not-be-used")
     with pytest.raises(MissingSettingError, match="CATALYST_ANTHROPIC_API_KEY"):
         from_settings()
+
+
+class TestBatches:
+    """The Message Batches calls, against API-shaped responses (ADR 0087)."""
+
+    def _adapter(self, routes: dict[str, tuple[int, Any]]) -> tuple[AnthropicAdapter, list[httpx2.Request]]:
+        seen: list[httpx2.Request] = []
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            seen.append(request)
+            status, body = routes[f"{request.method} {request.url.path}"]
+            if isinstance(body, str):  # results come back as JSON lines
+                return httpx2.Response(status, content=body.encode(), headers={"retry-after-ms": "1"})
+            return httpx2.Response(status, json=body, headers={"retry-after-ms": "1"})
+
+        return AnthropicAdapter(api_key="k", transport=httpx2.MockTransport(handler)), seen
+
+    def test_each_request_carries_the_same_cached_system_block_first_and_the_schema(self) -> None:
+        batch = {"id": "msgbatch_1", "type": "message_batch", "processing_status": "in_progress"}
+        adapter, seen = self._adapter({"POST /v1/messages/batches": (200, batch)})
+        adapter_id = adapter.submit_batch(
+            model="claude-sonnet-5-5", prompt=PROMPT, documents={"r0": "one", "r1": "two"}, max_tokens=50,
+            effort="medium",
+        )  # fmt: skip
+        assert adapter_id == "msgbatch_1"
+        requests = json.loads(seen[0].content)["requests"]
+        assert [r["custom_id"] for r in requests] == ["r0", "r1"]
+        systems = [r["params"]["system"] for r in requests]
+        assert (
+            systems[0]
+            == systems[1]
+            == [{"type": "text", "text": PROMPT.system, "cache_control": {"type": "ephemeral"}}]
+        )
+        assert [r["params"]["messages"][0]["content"] for r in requests] == ["one", "two"]
+        assert requests[0]["params"]["output_config"]["effort"] == "medium"
+        assert requests[0]["params"]["output_config"]["format"]["type"] == "json_schema"
+
+    def test_results_map_by_custom_id_and_only_a_success_has_an_answer(self) -> None:
+        ok = {"custom_id": "r1", "result": {"type": "succeeded", "message": _message(
+            [{"type": "text", "text": "{}"}], "end_turn")}}  # fmt: skip
+        refused = _message([], "refusal")
+        refused["stop_details"] = {"type": "refusal", "category": None, "explanation": "declined"}
+        lines = [
+            {"custom_id": "r0", "result": {"type": "expired"}},
+            ok,
+            {"custom_id": "r2", "result": {"type": "succeeded", "message": refused}},
+            {"custom_id": "r3", "result": {"type": "errored", "error": {"type": "error",
+                "error": {"type": "api_error", "message": "x"}}}},
+        ]  # fmt: skip
+        done = {"id": "msgbatch_1", "type": "message_batch", "processing_status": "ended"}
+        done["results_url"] = "https://api.anthropic.com/v1/messages/batches/msgbatch_1/results"
+        adapter, _ = self._adapter(
+            {
+                "GET /v1/messages/batches/msgbatch_1": (200, done),
+                "GET /v1/messages/batches/msgbatch_1/results": (200, "\n".join(json.dumps(x) for x in lines)),
+            }
+        )
+        outcomes = adapter.batch_results("msgbatch_1")
+        assert outcomes["r0"] is None
+        assert outcomes["r3"] is None
+        ok_outcome = outcomes["r1"]
+        assert not isinstance(ok_outcome, ModelError)
+        assert ok_outcome is not None
+        assert ok_outcome.usage.cache_write == 290
+        assert isinstance(outcomes["r2"], ModelError)
+        assert outcomes["r2"].usage.input == 412  # a refusal is billed, so its tokens are kept
+
+    def test_ended_follows_the_processing_status(self) -> None:
+        for status, ended in (("in_progress", False), ("canceling", False), ("ended", True)):
+            adapter, _ = self._adapter({
+                "GET /v1/messages/batches/b": (
+                    200,
+                    {"id": "b", "type": "message_batch", "processing_status": status},
+                )
+            })  # fmt: skip
+            assert adapter.batch_ended("b") is ended

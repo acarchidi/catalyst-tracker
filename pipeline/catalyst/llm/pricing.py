@@ -6,6 +6,8 @@ from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field
 
 PER_MILLION = Decimal(1_000_000)
+# The Message Batches API bills every token kind (cache reads and writes included) at half price.
+BATCH_PRICE_FACTOR = Decimal("0.5")
 
 
 @dataclass(frozen=True)

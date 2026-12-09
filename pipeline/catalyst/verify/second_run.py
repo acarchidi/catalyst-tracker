@@ -14,9 +14,9 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, cast
 from uuid import UUID
 
@@ -26,12 +26,12 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from catalyst.db.tables import TABLES
-from catalyst.extract.agent import ROLE, catalyst_claims, extract_catalysts
+from catalyst.extract.agent import ROLE, catalyst_claims, extract_catalysts, prefetch_extractions
 from catalyst.extract.evaluate import VERIFY_EVALS, gate_problems
 from catalyst.extract.filings import SecondReader, SpendGuard, filing_documents
 from catalyst.extract.run import NEW_YORK
 from catalyst.extract.text import document_text, read_visible
-from catalyst.llm.client import ModelClient, ModelError, SpendCapReachedError
+from catalyst.llm.client import ModelClient, ModelError, SpendCapReachedError, batch_wait_seconds
 from catalyst.llm.config import ModelConfig
 from catalyst.llm.prompts import load_prompt
 from catalyst.logs import log_event
@@ -245,6 +245,33 @@ def _compare_all(session: Session, model: str, at: datetime, report: SecondReadi
     write_checks(session, found, at, load_stamps(session, [CHECK]))  # only what changed (ADR 0064)
 
 
+def _prefetch_second_readings(
+    documents: Sequence[Any],
+    store: SnapshotStore,
+    client: ModelClient,
+    deadline: float | None,
+    clock: Callable[[], float],
+) -> None:
+    """Batch the second readings of the releases about to be read (ADR 0087)."""
+    readings: list[tuple[str, date, str | None]] = []
+    for row in documents:
+        try:
+            content = store.get(row.snapshot_key)
+            visible, _ = read_visible(content, row.content_type)
+            text = document_text(content, row.content_type)
+        except (SnapshotStoreError, httpx.HTTPError):
+            continue
+        readings.append((text, row.published_at.astimezone(NEW_YORK).date(), visible))
+    left = None if deadline is None else deadline - clock()
+    prefetch_extractions(
+        client,
+        readings,
+        wait_seconds=batch_wait_seconds(left),
+        role=VERIFIER_ROLE,
+        prompt_ref=VERIFIER_PROMPT,
+    )
+
+
 def run_second_reading(
     session_factory: sessionmaker[Session],
     store: SnapshotStore,
@@ -276,6 +303,9 @@ def run_second_reading(
         return report
     with session_factory() as session:
         documents = _to_read(session, model, limit)
+    if client.batching:
+        _prefetch_second_readings(documents, store, client, deadline, clock)
+        deadline = None  # the wait was limited by it; answers already paid for are stored regardless
     for row in documents:
         if deadline is not None and clock() > deadline:
             report.stopped_for_time = True
