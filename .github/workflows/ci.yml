@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+    # ready_for_review too: the merge robot starts only when CI finishes, and it skips drafts (ADR 0085).
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
