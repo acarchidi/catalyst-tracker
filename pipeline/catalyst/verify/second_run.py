@@ -14,9 +14,9 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, cast
 from uuid import UUID
 
@@ -26,12 +26,18 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from catalyst.db.tables import TABLES
-from catalyst.extract.agent import ROLE, catalyst_claims, extract_catalysts
+from catalyst.extract.agent import ROLE, catalyst_claims, extract_catalysts, prefetch_extractions
 from catalyst.extract.evaluate import VERIFY_EVALS, gate_problems
 from catalyst.extract.filings import SecondReader, SpendGuard, filing_documents
 from catalyst.extract.run import NEW_YORK
 from catalyst.extract.text import document_text, read_visible
-from catalyst.llm.client import ModelClient, ModelError, SpendCapReachedError
+from catalyst.llm.client import (
+    BatchPendingError,
+    ModelClient,
+    ModelError,
+    SpendCapReachedError,
+    batch_wait_seconds,
+)
 from catalyst.llm.config import ModelConfig
 from catalyst.llm.prompts import load_prompt
 from catalyst.logs import log_event
@@ -55,6 +61,7 @@ class SecondReadingReport:
     skipped: list[str] = field(default_factory=list[str])
     documents_read: int = 0
     documents_failed: int = 0
+    documents_waiting: int = 0  # still waiting on a batch answer; the next run reads them
     claims_compared: int = 0
     claims_agreeing: int = 0
     # How each compared claim came out, by kind (`outcome_kind`): counts only, never what was read.
@@ -75,6 +82,8 @@ class SecondReadingReport:
             "claims_by_outcome": dict(self.outcomes),
             "stopped_early": self.stopped,
         }
+        if self.documents_waiting:
+            counts["documents_waiting_for_batch"] = self.documents_waiting
         if self.filing_parts_read:
             counts["filing_parts_read"] = self.filing_parts_read
         if self.filings_paused:
@@ -245,6 +254,33 @@ def _compare_all(session: Session, model: str, at: datetime, report: SecondReadi
     write_checks(session, found, at, load_stamps(session, [CHECK]))  # only what changed (ADR 0064)
 
 
+def _prefetch_second_readings(
+    documents: Sequence[Any],
+    store: SnapshotStore,
+    client: ModelClient,
+    deadline: float | None,
+    clock: Callable[[], float],
+) -> None:
+    """Batch the second readings of the releases about to be read (ADR 0087)."""
+    readings: list[tuple[str, date, str | None]] = []
+    for row in documents:
+        try:
+            content = store.get(row.snapshot_key)
+            visible, _ = read_visible(content, row.content_type)
+            text = document_text(content, row.content_type)
+        except (SnapshotStoreError, httpx.HTTPError):
+            continue
+        readings.append((text, row.published_at.astimezone(NEW_YORK).date(), visible))
+    left = None if deadline is None else deadline - clock()
+    prefetch_extractions(
+        client,
+        readings,
+        wait_seconds=batch_wait_seconds(left),
+        role=VERIFIER_ROLE,
+        prompt_ref=VERIFIER_PROMPT,
+    )
+
+
 def run_second_reading(
     session_factory: sessionmaker[Session],
     store: SnapshotStore,
@@ -276,8 +312,13 @@ def run_second_reading(
         return report
     with session_factory() as session:
         documents = _to_read(session, model, limit)
+    # With batching, the wait for the batch was limited by the deadline, and answers already paid for
+    # are stored regardless; the filings pass below still keeps `deadline` (ADR 0087).
+    release_deadline = None if client.batching else deadline
+    if client.batching:
+        _prefetch_second_readings(documents, store, client, deadline, clock)
     for row in documents:
-        if deadline is not None and clock() > deadline:
+        if release_deadline is not None and clock() > release_deadline:
             report.stopped_for_time = True
             break
         published = row.published_at.astimezone(NEW_YORK).date()
@@ -296,6 +337,9 @@ def run_second_reading(
         except SpendCapReachedError as error:
             report.stopped = str(error)
             break
+        except BatchPendingError:  # no batch answer this run: not a failed read; the next run goes on
+            report.documents_waiting += 1
+            continue
         except (ModelError, SnapshotStoreError, httpx.HTTPError) as error:
             report.documents_failed += 1
             log_event(_log, "second_reading_failed", source_key=row.source_key, error=type(error).__name__)

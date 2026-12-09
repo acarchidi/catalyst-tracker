@@ -35,10 +35,18 @@ from catalyst.extract.agent import (
     ExtractedCatalyst,
     catalyst_claims,
     extract_catalysts,
+    prefetch_extractions,
     proposal_value,
 )
 from catalyst.extract.text import document_text, read_page
-from catalyst.llm.client import InputTooLargeError, ModelClient, ModelError, SpendCapReachedError
+from catalyst.llm.client import (
+    BatchPendingError,
+    InputTooLargeError,
+    ModelClient,
+    ModelError,
+    SpendCapReachedError,
+    batch_wait_seconds,
+)
 from catalyst.logs import log_alert, log_event
 from catalyst.schemas import Claim, Company, CompanyDocument, DocumentReading, ReadingSkip, SourceDocument
 from catalyst.snapshots import SnapshotStore, SnapshotStoreError
@@ -69,6 +77,7 @@ class DocumentResult:
     claims_stored: int = 0
     error: str | None = None
     skipped: ReadingSkip | None = None  # why no model read it, if none did
+    waiting: bool = False  # no batch answer this run (not a failure); the next run reads it
     differs: bool = False  # its visible text is not the strict reader's: every claim waits for a person
     skipped_before: bool = False  # a re-check that found the same skip as an earlier run
 
@@ -86,19 +95,29 @@ class ExtractionReport:
         """Return the counts the owner reads in the job summary."""
         catalysts = [c for d in self.documents for c in d.catalysts]
         skips = [d.skipped for d in self.documents if not d.skipped_before]
-        return {
-            "documents_read": sum(d.error is None and d.skipped is None for d in self.documents),
-            "documents_failed": sum(d.error is not None for d in self.documents),
-            "documents_skipped_already_done": self.skipped,
-            "documents_skipped_not_text": skips.count(ReadingSkip.NOT_TEXT),
-            "documents_skipped_no_readable_text": skips.count(ReadingSkip.NO_READABLE_TEXT),
-            "documents_skipped_too_large": skips.count(ReadingSkip.TOO_LARGE),
-            "documents_rechecked_still_skipped": sum(d.skipped_before for d in self.documents),
-            "catalysts_proposed": len(catalysts),
-            "catalysts_passing_every_check": sum(not c["problems"] for c in catalysts),
-            "claims_stored": sum(d.claims_stored for d in self.documents),
-            "stopped_early": self.stopped,
-        } | ({"stopped_for_time": True} if self.stopped_for_time else {})
+        return (
+            {
+                "documents_read": sum(
+                    d.error is None and d.skipped is None and not d.waiting for d in self.documents
+                ),
+                "documents_failed": sum(d.error is not None for d in self.documents),
+                "documents_skipped_already_done": self.skipped,
+                "documents_skipped_not_text": skips.count(ReadingSkip.NOT_TEXT),
+                "documents_skipped_no_readable_text": skips.count(ReadingSkip.NO_READABLE_TEXT),
+                "documents_skipped_too_large": skips.count(ReadingSkip.TOO_LARGE),
+                "documents_rechecked_still_skipped": sum(d.skipped_before for d in self.documents),
+                "catalysts_proposed": len(catalysts),
+                "catalysts_passing_every_check": sum(not c["problems"] for c in catalysts),
+                "claims_stored": sum(d.claims_stored for d in self.documents),
+                "stopped_early": self.stopped,
+            }
+            | ({"stopped_for_time": True} if self.stopped_for_time else {})
+            | self._waiting()
+        )
+
+    def _waiting(self) -> dict[str, int]:
+        waiting = sum(d.waiting for d in self.documents)
+        return {"documents_waiting_for_batch": waiting} if waiting else {}
 
 
 def _utc_now() -> datetime:
@@ -309,6 +328,45 @@ def _until(
         yield row
 
 
+def _note_failure(result: DocumentResult, error: Exception) -> None:
+    """Say why a document went unread: still waiting on a batch (not a failure), or the error."""
+    if isinstance(error, BatchPendingError):
+        result.waiting = True
+    else:
+        result.error = f"{type(error).__name__}: {error}"
+
+
+def _prefetch_releases(
+    rows: list[Any],
+    store: SnapshotStore,
+    client: ModelClient,
+    deadline: datetime | None,
+    now: Callable[[], datetime],
+) -> datetime | None:
+    """Batch the reads `extract_documents` is about to make (ADR 0087); return the loop's deadline.
+
+    A document the loop would skip is left out. The loop then only stores answers already paid for,
+    so with batching it gets no deadline: the time limit limited the wait for the batch instead.
+    """
+    if not client.batching:
+        return deadline
+    readings: list[tuple[str, date, str | None]] = []
+    for row in rows:
+        if not is_text(row.content_type):
+            continue
+        try:
+            content = store.get(row.snapshot_key)
+            text = document_text(content, row.content_type)
+            visible, _, _ = read_page(content, row.content_type)
+        except (SnapshotStoreError, httpx.HTTPError):
+            continue  # the loop meets the same error and reports it
+        if len(visible.split()) >= MIN_WORDS:
+            readings.append((text, row.published_at.astimezone(NEW_YORK).date(), visible))
+    left = None if deadline is None else (deadline - now()).total_seconds()
+    prefetch_extractions(client, readings, wait_seconds=batch_wait_seconds(left))
+    return None
+
+
 def extract_documents(
     session_factory: sessionmaker[Session],
     store: SnapshotStore,
@@ -328,6 +386,7 @@ def extract_documents(
     with session_factory() as session:
         rows, skipped = _candidates(session, document_types, since, limit)
     report = ExtractionReport(skipped=skipped)
+    deadline = _prefetch_releases(rows, store, client, deadline, now)
     for row in _until(deadline, now, report, rows):
         published = row.published_at.astimezone(NEW_YORK).date()
         result = DocumentResult(row.source_key, row.url, row.company, published)
@@ -373,7 +432,7 @@ def extract_documents(
             report.stopped = str(error)
             break
         except (ModelError, SnapshotStoreError, httpx.HTTPError) as error:
-            result.error = f"{type(error).__name__}: {error}"
+            _note_failure(result, error)
             continue
         if extraction.instructions:
             # A source that tries to steer the model: every claim from it waits for a person.

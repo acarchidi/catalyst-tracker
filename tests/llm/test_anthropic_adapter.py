@@ -5,13 +5,14 @@ once the owner has created CATALYST_ANTHROPIC_API_KEY (docs/setup.md Part 2).
 """
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 import httpx2
 import pytest
 
 from catalyst.llm.anthropic_adapter import AnthropicAdapter, api_schema
-from catalyst.llm.client import ModelError, ProviderAdapter
+from catalyst.llm.client import BatchRejectedError, ModelError, ProviderAdapter
 from llm.provider_contract import PROMPT, ProviderContract
 
 USAGE = {
@@ -173,3 +174,181 @@ def test_a_missing_api_key_is_a_setup_error(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "must-not-be-used")
     with pytest.raises(MissingSettingError, match="CATALYST_ANTHROPIC_API_KEY"):
         from_settings()
+
+
+class TestBatches:
+    """The Message Batches calls, against API-shaped responses (ADR 0087)."""
+
+    def _adapter(self, routes: dict[str, tuple[int, Any]]) -> tuple[AnthropicAdapter, list[httpx2.Request]]:
+        seen: list[httpx2.Request] = []
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            seen.append(request)
+            status, body = routes[f"{request.method} {request.url.path}"]
+            if isinstance(body, str):  # results come back as JSON lines
+                return httpx2.Response(status, content=body.encode(), headers={"retry-after-ms": "1"})
+            return httpx2.Response(status, json=body, headers={"retry-after-ms": "1"})
+
+        return AnthropicAdapter(api_key="k", transport=httpx2.MockTransport(handler)), seen
+
+    def test_each_request_carries_the_same_cached_system_block_first_and_the_schema(self) -> None:
+        batch = {"id": "msgbatch_1", "type": "message_batch", "processing_status": "in_progress"}
+        adapter, seen = self._adapter({"POST /v1/messages/batches": (200, batch)})
+        adapter_id = adapter.submit_batch(
+            model="claude-sonnet-5-5", prompt=PROMPT, documents={"r0": "one", "r1": "two"}, max_tokens=50,
+            effort="medium",
+        )  # fmt: skip
+        assert adapter_id == "msgbatch_1"
+        requests = json.loads(seen[0].content)["requests"]
+        assert [r["custom_id"] for r in requests] == ["r0", "r1"]
+        systems = [r["params"]["system"] for r in requests]
+        assert (
+            systems[0]
+            == systems[1]
+            == [{"type": "text", "text": PROMPT.system, "cache_control": {"type": "ephemeral"}}]
+        )
+        assert [r["params"]["messages"][0]["content"] for r in requests] == ["one", "two"]
+        assert requests[0]["params"]["output_config"]["effort"] == "medium"
+        assert requests[0]["params"]["output_config"]["format"]["type"] == "json_schema"
+
+    def test_results_map_by_custom_id_and_only_a_success_has_an_answer(self) -> None:
+        ok = {"custom_id": "r1", "result": {"type": "succeeded", "message": _message(
+            [{"type": "text", "text": "{}"}], "end_turn")}}  # fmt: skip
+        refused = _message([], "refusal")
+        refused["stop_details"] = {"type": "refusal", "category": None, "explanation": "declined"}
+        lines = [
+            {"custom_id": "r0", "result": {"type": "expired"}},
+            ok,
+            {"custom_id": "r2", "result": {"type": "succeeded", "message": refused}},
+            {"custom_id": "r3", "result": {"type": "errored", "error": {"type": "error",
+                "error": {"type": "api_error", "message": "x"}}}},
+        ]  # fmt: skip
+        done = {"id": "msgbatch_1", "type": "message_batch", "processing_status": "ended"}
+        done["results_url"] = "https://api.anthropic.com/v1/messages/batches/msgbatch_1/results"
+        adapter, _ = self._adapter(
+            {
+                "GET /v1/messages/batches/msgbatch_1": (200, done),
+                "GET /v1/messages/batches/msgbatch_1/results": (200, "\n".join(json.dumps(x) for x in lines)),
+            }
+        )
+        outcomes = adapter.batch_results("msgbatch_1")
+        assert outcomes["r0"] is None
+        assert outcomes["r3"] is None
+        ok_outcome = outcomes["r1"]
+        assert not isinstance(ok_outcome, ModelError)
+        assert ok_outcome is not None
+        assert ok_outcome.usage.cache_write == 290
+        assert isinstance(outcomes["r2"], ModelError)
+        assert outcomes["r2"].usage.input == 412  # a refusal is billed, so its tokens are kept
+
+    def test_ended_follows_the_processing_status(self) -> None:
+        for status, ended in (("in_progress", False), ("canceling", False), ("ended", True)):
+            adapter, _ = self._adapter({
+                "GET /v1/messages/batches/b": (
+                    200,
+                    {"id": "b", "type": "message_batch", "processing_status": status},
+                )
+            })  # fmt: skip
+            assert adapter.batch_ended("b") is ended
+
+
+class TestBatchFailures:
+    """A failing status check, download or result is a `ModelCallError`, never a raw SDK error (ADR 0087)."""
+
+    def _adapter(self, status: int, body: Any) -> AnthropicAdapter:
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(status, json=body, headers={"retry-after-ms": "1"})
+
+        return AnthropicAdapter(api_key="k", transport=httpx2.MockTransport(handler), max_retries=0)
+
+    def test_a_failed_status_check_is_a_model_call_error(self) -> None:
+        with pytest.raises(ModelError):
+            self._adapter(500, {"type": "error", "error": {"type": "api_error", "message": "x"}}).batch_ended(
+                "b"
+            )
+
+    def test_a_failed_results_download_is_a_model_call_error(self) -> None:
+        with pytest.raises(ModelError):
+            self._adapter(
+                500, {"type": "error", "error": {"type": "api_error", "message": "x"}}
+            ).batch_results("b")
+
+    def test_a_result_line_that_cannot_be_read_is_a_model_call_error(self) -> None:
+        done = {"id": "b", "type": "message_batch", "processing_status": "ended"}
+        done["results_url"] = "https://api.anthropic.com/v1/messages/batches/b/results"
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            if request.url.path.endswith("/results"):
+                return httpx2.Response(200, content=b"{not json}\n")
+            return httpx2.Response(200, json=done)
+
+        adapter = AnthropicAdapter(api_key="k", transport=httpx2.MockTransport(handler), max_retries=0)
+        with pytest.raises(ModelError):
+            adapter.batch_results("b")
+
+
+class TestSubmitIsNeverRetried:
+    """A batch may have been created even if the reply was lost, so submit sends exactly once (ADR 0087)."""
+
+    def _submit(
+        self, handler: Callable[[httpx2.Request], httpx2.Response]
+    ) -> tuple[list[httpx2.Request], Exception | None]:
+        seen: list[httpx2.Request] = []
+
+        def counting(request: httpx2.Request) -> httpx2.Response:
+            seen.append(request)
+            return handler(request)
+
+        adapter = AnthropicAdapter(api_key="k", transport=httpx2.MockTransport(counting))  # default retries
+        try:
+            adapter.submit_batch(
+                model="claude-sonnet-5-5", prompt=PROMPT, documents={"r0": "d"}, max_tokens=5, effort=None
+            )
+        except Exception as error:
+            return seen, error
+        return seen, None
+
+    @staticmethod
+    def _error(status: int) -> Callable[[httpx2.Request], httpx2.Response]:
+        body = {"type": "error", "error": {"type": "api_error", "message": "x"}}
+
+        def reply(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(status, json=body, headers={"retry-after-ms": "1"})
+
+        return reply
+
+    def test_a_server_error_is_sent_once_and_is_uncertain(self) -> None:
+        seen, error = self._submit(self._error(500))
+        assert len(seen) == 1
+        assert isinstance(error, ModelError)
+        assert not isinstance(error, BatchRejectedError)
+
+    def test_a_dropped_connection_is_sent_once_and_is_uncertain(self) -> None:
+        def drop(request: httpx2.Request) -> httpx2.Response:
+            raise httpx2.ConnectError("reset", request=request)
+
+        seen, error = self._submit(drop)
+        assert len(seen) == 1
+        assert isinstance(error, ModelError)
+        assert not isinstance(error, BatchRejectedError)
+
+    def test_a_timeout_is_sent_once_and_is_uncertain(self) -> None:
+        def slow(request: httpx2.Request) -> httpx2.Response:
+            raise httpx2.ReadTimeout("slow", request=request)
+
+        seen, error = self._submit(slow)
+        assert len(seen) == 1
+        assert isinstance(error, ModelError)
+        assert not isinstance(error, BatchRejectedError)
+
+    def test_a_408_is_uncertain(self) -> None:
+        seen, error = self._submit(self._error(408))
+        assert len(seen) == 1
+        assert isinstance(error, ModelError)
+        assert not isinstance(error, BatchRejectedError)
+
+    @pytest.mark.parametrize("status", [400, 401, 403, 413, 429])
+    def test_a_4xx_other_than_408_is_a_clear_rejection(self, status: int) -> None:
+        seen, error = self._submit(self._error(status))
+        assert len(seen) == 1
+        assert isinstance(error, BatchRejectedError)

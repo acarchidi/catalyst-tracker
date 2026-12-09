@@ -219,6 +219,16 @@ def _parser() -> argparse.ArgumentParser:
             f"one carries on (default {TIME_BUDGET_MINUTES:g}; ADR 0064)."
         ),
     )
+    extract.add_argument(
+        "--batch",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Send the release readings and second readings through the batch API at half price, "
+            "waiting for each batch inside the time budget (default on; ADR 0087). --no-batch reads "
+            "each document directly, at full price."
+        ),
+    )
     _store_arguments(extract)
     backfill = commands.add_parser(
         "backfill-collect",
@@ -747,7 +757,7 @@ def _extract(args: argparse.Namespace) -> int:
     engine = create_engine(settings.database_url())
     try:
         config = load_config()
-        client = ModelClient(config, {adapter.name: adapter}, DatabaseLedger(engine))
+        client = ModelClient(config, {adapter.name: adapter}, DatabaseLedger(engine), batch=args.batch)
         started = _utc_now()
         reading_ends = started + timedelta(minutes=plan.reading)
         guard = _filing_guard(sessionmaker(engine), config, DatabaseLedger(engine), started)

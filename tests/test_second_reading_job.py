@@ -22,7 +22,7 @@ from catalyst.collectors.documents import FetchedDocument, store_fetched
 from catalyst.db.repository import link_company_document, upsert_company
 from catalyst.db.tables import TABLES
 from catalyst.extract.run import extract_documents
-from catalyst.llm.client import Completion, ModelClient, ModelError
+from catalyst.llm.client import Completion, ModelCallError, ModelClient, ModelError
 from catalyst.llm.config import ModelConfig, RoleConfig
 from catalyst.llm.ledger import InMemoryLedger
 from catalyst.llm.pricing import Price, TokenUsage
@@ -462,3 +462,122 @@ def test_the_summary_and_the_log_carry_counts_only(
     assert "second_reading_done" in said
     for private in ("zentocel", "otherumab", "Otherumab filing", "RAINIER", "half of 2027", "Topline"):
         assert private not in said
+
+
+@dataclass
+class _BatchFake(_Fake):
+    """The same answers, served as batches; a direct call is recorded under `direct`."""
+
+    direct: list[str] = field(default_factory=list[str])
+    status_error: bool = False
+    pending: dict[str, tuple[str, str]] = field(default_factory=dict[str, tuple[str, str]])
+
+    def complete(
+        self, *, model: str, prompt: Prompt, document: str, max_tokens: int, effort: str | None
+    ) -> Completion:
+        self.direct.append(prompt.id)
+        return super().complete(
+            model=model, prompt=prompt, document=document, max_tokens=max_tokens, effort=effort
+        )
+
+    def submit_batch(
+        self, *, model: str, prompt: Prompt, documents: dict[str, str], max_tokens: int, effort: str | None
+    ) -> str:
+        self.pending = {
+            name: (model, super(_BatchFake, self).complete(
+                model=model, prompt=prompt, document=text, max_tokens=max_tokens, effort=effort
+            ).text) for name, text in documents.items()
+        }  # fmt: skip
+        return "b"
+
+    def batch_ended(self, batch_id: str) -> bool:
+        if self.status_error:
+            raise ModelCallError("could not reach Anthropic")
+        return True
+
+    def batch_results(self, batch_id: str) -> dict[str, Completion | ModelError | None]:
+        return {
+            name: Completion(text, model, None, "end_turn", TokenUsage(input=500, output=100))
+            for name, (model, text) in self.pending.items()
+        }
+
+    def cancel_batch(self, batch_id: str) -> None:
+        pass
+
+
+def test_the_batched_second_reading_stores_the_same_claims_and_checks_at_half_price(
+    session_factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    fake = _BatchFake()
+    ledger = InMemoryLedger()
+    config = _config()
+    client = ModelClient(config, {"fake": fake}, ledger, now=lambda: NOW, batch=True, sleep=lambda _s: None)
+    store = LocalSnapshotStore(tmp_path)
+    _release(session_factory, store)
+    extract_documents(session_factory, store, client, limit=10, now=lambda: NOW)
+    summary = _run(session_factory, (store, client, config))
+    assert fake.direct == []  # both stages went through batches, none at full price
+    assert fake.calls == ["extract_catalysts", "verify_catalysts"]
+    assert summary["documents_read"] == 1
+    assert summary["claims_agreeing"] == 1
+    assert _checks(session_factory) == [("pass", None)]
+    assert _count(session_factory, Claim, agent="verifier") == 1
+    assert [call.cost_usd for call in ledger.calls] == [
+        Decimal("0.001")
+    ] * 2  # (500 x 2 + 100 x 10) / 1e6, halved
+
+
+def _batched(
+    factory: sessionmaker[Session], tmp_path: Path, *, status_error: bool = False
+) -> tuple[LocalSnapshotStore, ModelClient, ModelConfig, InMemoryLedger, _BatchFake]:
+    """Read a release directly as the extractor, and return a batching client for the second reading."""
+    store = LocalSnapshotStore(tmp_path)
+    _release(factory, store)
+    config = _config()
+    extract_documents(
+        factory, store, ModelClient(config, {"fake": _Fake()}, InMemoryLedger(), now=lambda: NOW), limit=10,
+        now=lambda: NOW,
+    )  # fmt: skip
+    fake, ledger = _BatchFake(status_error=status_error), InMemoryLedger()
+    client = ModelClient(config, {"fake": fake}, ledger, now=lambda: NOW, batch=True, sleep=lambda _s: None)
+    return store, client, config, ledger, fake
+
+
+def test_a_failed_batch_status_check_ends_the_second_reading_stage_cleanly(
+    session_factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    store, client, config, ledger, fake = _batched(session_factory, tmp_path, status_error=True)
+    summary = _run(session_factory, (store, client, config))  # raises nothing
+    assert fake.direct == []
+    assert summary["documents_failed"] == 0
+    assert summary["documents_waiting_for_batch"] == 1
+    assert _count(session_factory, DocumentReading, agent="verifier") == 0  # left for the next run
+    assert ledger.spent("verifier", NOW.date()) > 0  # the batch's worst case stays booked
+
+
+def test_the_filings_pass_keeps_its_time_limit_after_a_batched_release_stage(
+    session_factory: sessionmaker[Session], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, client, config, _, _ = _batched(session_factory, tmp_path)
+    seen: list[Callable[[], bool]] = []
+
+    class _Reader:
+        def __init__(self, *args: Any) -> None:
+            seen.append(args[7])
+
+        def run(self, limit: int) -> Any:
+            class _Done:
+                documents_read = documents_failed = parts_read = 0
+                stopped = paused = None
+                stopped_for_time = False
+
+            return _Done()
+
+    monkeypatch.setattr("catalyst.verify.second_run.SecondReader", _Reader)
+    ticks = iter(range(0, 100_000, 1_000))  # the clock jumps 1,000 seconds on every look
+    run_second_reading(
+        session_factory, store, client, config, limit=10, now=lambda: NOW, gate=_open,
+        deadline=250, clock=lambda: float(next(ticks)),
+    )  # fmt: skip
+    assert seen
+    assert seen[0]() is True  # past the deadline by then: the filings pass would stop, not run on
