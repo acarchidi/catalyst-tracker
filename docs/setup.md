@@ -51,21 +51,15 @@ Live jobs run on GitHub's machines (ADR 0011), so the keys go only into GitHub's
 
 3. Delete your note with the keys.
 
-## Part 6 — Reviewer key, so pull requests merge themselves (5 minutes, once)
+## Part 6 — The merge robot (nothing to set up)
 
-The merge robot merges Claude Code's pull requests once the automatic checks and the Claude review pass (ADR 0007). The review needs its own key; until it exists, nothing merges by itself.
-
-1. Go to **platform.claude.com/settings/workspaces**. Click **Add Workspace**. Name it `catalyst-review`. Click **Create**.
-2. Click the new workspace. Open the **Limits** tab, click **Change Limit**, and enter **30** ($30 a month).
-3. Open the **API Keys** tab and click **Create Key**. Name it `catalyst-review`, then click **Create Key**. Copy the key.
-4. Go to **github.com/acarchidi/catalyst-tracker/settings/secrets/actions**. Click **New repository secret**.
-5. Name: `CATALYST_REVIEW_API_KEY`. Paste the key into **Secret**. Click **Add secret**. Do not keep the key anywhere else.
+The merge robot merges Claude Code's pull requests once the three automatic checks pass: **Lint, types, tests, migrations**, **Dependency audit**, and **Secret scan** (ADR 0007, ADR 0085). There is no paid review and no review key. If `CATALYST_REVIEW_API_KEY` is still in the repository's secrets, delete it at **github.com/acarchidi/catalyst-tracker/settings/secrets/actions**.
 
 **To stop the robot entirely** (the dependable brake): go to **github.com/acarchidi/catalyst-tracker/actions**, click **Merge robot** on the left, click the **...** button at the top right, and click **Disable workflow**. **Enable workflow** in the same place turns it back on.
 
 **To stop it merging one pull request:** open the pull request, click **Labels** in the right-hand column, and choose `hold`. The robot merges within seconds of the last check finishing, so this works only on a pull request whose checks are still running. The robot creates the `hold` label the first time it runs. Removing the label later does not restart the robot; ask Claude Code to re-run the checks.
 
-**Pull requests the robot leaves for you.** The robot does not merge changes to itself, the review, the project rules, the check settings, or the spending caps. Claude Code tells you when one is waiting, what it does, and what a separate reviewer found. Merge it only when Claude Code says it is ready and the checks named **Lint, types, tests, migrations**, **Dependency audit**, and **Secret scan** show green ticks. To merge: open it, scroll down, click **Merge pull request**, then **Confirm merge**.
+**Pull requests the robot leaves for you.** The robot does not merge changes to itself, the project rules, the check settings, or the spending caps. Claude Code tells you when one is waiting, what it does, and what a separate reviewer found. Merge it only when Claude Code says it is ready and the checks named **Lint, types, tests, migrations**, **Dependency audit**, and **Secret scan** show green ticks. To merge: open it, scroll down, click **Merge pull request**, then **Confirm merge**.
 
 **Later, with a paid GitHub plan (optional).** GitHub Pro or higher can also protect main against everyone, not only the robot. Then: open **github.com/acarchidi/catalyst-tracker/blob/main/.github/rulesets/main.json** and click the download arrow; go to **github.com/acarchidi/catalyst-tracker/settings/rules**; click the arrow next to **New ruleset**, then **Import a ruleset**; choose the file; click **Create**. Tell Claude Code first, because the ruleset also changes which pull requests wait for you.
 

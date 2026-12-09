@@ -1,7 +1,7 @@
 """The extract workflow never prints the export or unchecked results in plain text (ADR 0034, decision 9).
 
 The repository is public since 2026-10-20, so its job logs are public. These checks read the
-workflow file, the way the overseer tests read theirs.
+workflow file, the way the merge gate tests read theirs.
 """
 
 import re
