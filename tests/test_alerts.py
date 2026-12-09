@@ -200,6 +200,14 @@ def test_a_role_near_its_cap_alerts_and_a_role_under_it_is_solved() -> None:
     assert [s["key"] for s in plan["solved"]] == ["spend-cap:verifier"]
 
 
+def test_a_role_switched_off_with_a_zero_cap_raises_no_alert_and_no_solved_note() -> None:
+    """Owner decision 2026-12-09: $0 means off, which is not an event to report."""
+    spend = {"analyst": RoleSpend(Decimal(0), Decimal(0), Decimal("0.32"))}
+    plan = build_alerts([], spend, LIMITS, RUN_URL)
+    assert plan["issues"] == []
+    assert plan["solved"] == []
+
+
 def test_a_role_with_no_room_for_one_more_call_has_reached_its_cap() -> None:
     # The model client stops a role when its next call could pass the cap: here $0.10 + $0.16 > $0.25,
     # though $0.10 is far under 90% of the cap (ADR 0022's small caps).

@@ -32,84 +32,89 @@ cache_write = "5"
 cache_read = "0.20"
 output = "20"
 
-# Daily caps add up to $1.57, about $47 a month (30 days) or $49 in a 31-day month (owner decision
+# Daily caps add up to $1.55, about $46 a month (30 days) or $48 in a 31-day month (owner decision
 # 2026-12-09, in writing: "cap model spend at about $1.50 a day so the $50 limit is never hit";
-# earlier: $6.00 under ADR 0022, which was about $186 a month and let the workspace limit stop
-# model calls in late November). The owner's Anthropic workspace limit stays $50 a month
+# earlier: $6.00 under ADR 0022, about $186 a month, which let the workspace limit stop model
+# calls in late November). The owner's Anthropic workspace limit stays $50 a month
 # (docs/setup.md Part 2), so these caps bind first.
 #
-# Each cap must cover one worst-case call of its role: max_tokens of output at the model's price
-# (the table above) plus a realistic input. The client's own check counts input as characters / 3
-# tokens. Dollars per call:
-#   triage          Haiku   1,024 out = 0.0005 + 4k in = 0.0004          -> 0.01
-#   entity_resolver Sonnet  4,000 out = 0.04   + 4k in = 0.008           -> 0.05 (assistant and orchestrator the same)
-#   outcome         Sonnet 16,000 out = 0.16   + 4k in = 0.008           -> 0.17 (auditor the same)
-#   analyst         Opus   16,000 out = 0.32   + 30,000-token limit, counted as 40k = 0.16 -> 0.48, cap 0.49
-#                   (tests/test_sample_check.py keeps a document at that limit inside the cap)
-#   extractor       Sonnet 16,000 out = 0.16   + the 40,000-token limit, counted as 53k = 0.107 -> 0.27, cap 0.30
-#   verifier        Sonnet the same documents again (second reading) -> 0.27, cap 0.28
-# Only the extractor and the verifier run on a schedule (`catalyst extract-catalysts`, nightly);
-# the other roles have no scheduled job, so each gets the least that covers one call.
+# Only the extractor and the verifier run on a schedule (`catalyst extract-catalysts`, nightly),
+# so they share the budget: extractor $0.85, verifier $0.70. Every other role has a cap of "0.00":
+# it is switched off until a job needs it. A role at $0 refuses every call with the normal
+# at-cap stop and raises no spending alert. Switching one back on is a reviewed one-line change
+# to its cap, and the caps must still add up to at most $1.60 a day ($50 / 31 days).
+#
+# A cap above zero must cover one worst-case call of its role: max_tokens of output at the model's
+# price plus a realistic input (the client counts input as characters / 3 tokens). For the two
+# running roles, worst-case calls are:
+#   extractor  Sonnet 16,000 out = 0.16 + its 40,000-token limit, counted as 53k = 0.107 -> 0.27
+#   verifier   Sonnet the same documents again (second reading)                          -> 0.27
+# For the roles that are off, the cost of one call if switched on (cap needed): triage 0.01;
+# entity_resolver, assistant, orchestrator 0.05 each; outcome, auditor 0.17 each; analyst 0.48
+# (Opus 16,000 out = 0.32 + its 30,000-token limit counted as 40k = 0.16).
+#
+# A `raised_caps` entry (still accepted by the code) replaces a role's cap on dated days only;
+# none is in use now that the press-release credit has ended.
 
 [roles.triage]
 provider = "anthropic"
 model = "claude-haiku-5-5"
 max_tokens = 1024
 effort = "low"
-daily_cap_usd = "0.01"
+daily_cap_usd = "0.00"
 
 [roles.extractor]
 provider = "anthropic"
 model = "claude-sonnet-5-5"
 max_tokens = 16000
 effort = "medium"
-daily_cap_usd = "0.30"
+daily_cap_usd = "0.85"
 
 [roles.verifier]
 provider = "anthropic"
 model = "claude-sonnet-5-5"
 max_tokens = 16000
 effort = "medium"
-daily_cap_usd = "0.28"
+daily_cap_usd = "0.70"
 
 [roles.entity_resolver]
 provider = "anthropic"
 model = "claude-sonnet-5-5"
 max_tokens = 4000
 effort = "low"
-daily_cap_usd = "0.05"
+daily_cap_usd = "0.00"
 
 [roles.outcome]
 provider = "anthropic"
 model = "claude-sonnet-5-5"
 max_tokens = 16000
 effort = "medium"
-daily_cap_usd = "0.17"
+daily_cap_usd = "0.00"
 
 [roles.auditor]
 provider = "anthropic"
 model = "claude-sonnet-5-5"
 max_tokens = 16000
 effort = "medium"
-daily_cap_usd = "0.17"
+daily_cap_usd = "0.00"
 
 [roles.analyst]
 provider = "anthropic"
 model = "claude-opus-5-5"
 max_tokens = 16000
 effort = "high"
-daily_cap_usd = "0.49"
+daily_cap_usd = "0.00"
 
 [roles.assistant]
 provider = "anthropic"
 model = "claude-sonnet-5-5"
 max_tokens = 4000
 effort = "low"
-daily_cap_usd = "0.05"
+daily_cap_usd = "0.00"
 
 [roles.orchestrator]
 provider = "anthropic"
 model = "claude-sonnet-5-5"
 max_tokens = 4000
 effort = "low"
-daily_cap_usd = "0.05"
+daily_cap_usd = "0.00"

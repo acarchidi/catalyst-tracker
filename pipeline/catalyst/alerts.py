@@ -371,6 +371,8 @@ def build_alerts(
         if run.name == "sample-check":
             issues += _sample_alerts(_mapping(run.summary))
     for role, (spent, cap, smallest_call) in sorted((spend or {}).items()):
+        if cap == 0:  # switched off with a $0 cap (owner, 2026-12-09): nothing to report
+            continue
         # The model client stops a role when its next call could pass the cap, which can be well
         # under the share for a role whose calls are large next to its cap (ADR 0022).
         if spent >= cap * limits.spend_share_of_cap or spent + smallest_call > cap:
