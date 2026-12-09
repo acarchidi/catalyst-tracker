@@ -35,4 +35,5 @@ The "Claude review" and "Overseer" jobs have failed since late November in about
 - Held claims wait unpublished until the pipeline's own checks release them. The review-queue screen (ADR 0042, part 2) is no longer planned.
 - Historical ADRs that mention the review or overseer stay as written; this ADR is the current rule.
 - The flag check is described here and in the two docs; it runs as plain code in the session until it is added to `catalyst review-issue` in a later pull request.
+- A role reaching its daily cap is the normal end of a run and raises no issue; only spending past a cap does.
 - Follow-up pull requests (not this one): the model spending caps, one prepaid key, and the nightly job.
