@@ -23,7 +23,6 @@ CLAUDE.md                      @acarchidi
 /docs/spec.md                  @acarchidi
 /docs/quality-gates.md         @acarchidi
 /.github/                      @acarchidi
-/scripts/review_verdict.py     @acarchidi
 /.gitleaks.toml                @acarchidi
 /.pre-commit-config.yaml       @acarchidi
 

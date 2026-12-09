@@ -75,7 +75,9 @@ class RoleConfig(BaseModel):
     model: str
     max_tokens: int = Field(gt=0)
     effort: Effort | None = None
-    daily_cap_usd: Decimal = Field(gt=0, description="Spend limit per New York calendar day.")
+    daily_cap_usd: Decimal = Field(
+        ge=0, description="Daily spend limit, New York days; 0 switches the role off (2026-12-09)."
+    )
     max_input_tokens: int | None = Field(
         default=None, gt=0, description="Largest document to send, in estimated tokens; None for the default."
     )

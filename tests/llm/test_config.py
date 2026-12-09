@@ -1,5 +1,7 @@
 """The versioned model config: one provider and model per agent role, with a daily spend cap."""
 
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -32,9 +34,13 @@ def test_the_committed_config_follows_the_spec_model_tiers() -> None:
         assert "sonnet" in roles[role].model, role
 
 
-def test_every_role_has_a_positive_daily_cap() -> None:
-    for role in load_config(DEFAULT_CONFIG_PATH).roles.values():
-        assert role.daily_cap_usd > 0
+def test_the_scheduled_roles_have_a_cap_and_all_caps_fit_the_owner_s_budget() -> None:
+    """Owner, 2026-12-09: about $1.50 a day, at most $1.60 (= $50 / 31 days); unused roles are off at $0."""
+    roles = load_config(DEFAULT_CONFIG_PATH).roles
+    assert roles["extractor"].daily_cap_usd > 0
+    assert roles["verifier"].daily_cap_usd > 0
+    assert all(role.daily_cap_usd >= 0 for role in roles.values())
+    assert sum(role.daily_cap_usd for role in roles.values()) <= Decimal("1.60")
 
 
 def _write(tmp_path: Path, body: str) -> Path:
@@ -70,13 +76,26 @@ def test_an_unknown_provider_is_refused(tmp_path: Path) -> None:
         load_config(_write(tmp_path, body))
 
 
-def test_a_zero_cap_is_refused(tmp_path: Path) -> None:
+def test_a_negative_cap_is_refused(tmp_path: Path) -> None:
     body = (
         BASE
-        + '[roles.extractor]\nprovider = "anthropic"\nmodel = "m1"\nmax_tokens = 100\ndaily_cap_usd = "0"\n'
+        + '[roles.extractor]\nprovider = "anthropic"\nmodel = "m1"\nmax_tokens = 100\n'
+        + 'daily_cap_usd = "-0.01"\n'
     )
     with pytest.raises(ValueError, match="daily_cap_usd"):
         load_config(_write(tmp_path, body))
+
+
+def test_a_zero_cap_means_the_role_is_switched_off(tmp_path: Path) -> None:
+    """Owner decision 2026-12-09: a role no scheduled job uses is off ($0) until a job needs it."""
+    body = (
+        BASE
+        + '[roles.extractor]\nprovider = "anthropic"\nmodel = "m1"\nmax_tokens = 100\n'
+        + 'daily_cap_usd = "0.00"\n'
+    )
+    role = load_config(_write(tmp_path, body)).roles["extractor"]
+    assert role.daily_cap_usd == 0
+    assert role.cap_on(date(2026, 12, 9)) == 0
 
 
 def test_the_extractor_has_an_input_limit_by_default_and_the_file_can_change_it(tmp_path: Path) -> None:

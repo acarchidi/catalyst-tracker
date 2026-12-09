@@ -548,6 +548,8 @@ def test_a_record_too_long_to_check_is_skipped_by_id_and_the_run_goes_on(
 def test_a_document_at_the_analysts_input_limit_fits_its_daily_cap() -> None:
     """Below the limit, a fresh day's cap always has room, so the cap cannot block one record."""
     config = load_config(DEFAULT_CONFIG_PATH)
+    if config.roles[ROLE].daily_cap_usd == 0:
+        pytest.skip("the analyst is switched off with a $0 cap (owner, 2026-12-09); nothing to cover")
     limit = config.max_input_tokens(ROLE)
     assert limit is not None
     head = "1. type: topline readout\n"

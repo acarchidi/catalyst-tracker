@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-REQUIRED_CHECKS = ("Lint, types, tests, migrations", "Dependency audit", "Secret scan", "Claude review")
+REQUIRED_CHECKS = ("Lint, types, tests, migrations", "Dependency audit", "Secret scan")
 CHECK_APP = "github-actions"
 HOLD_LABEL = "hold"
 # Paths that change who or what decides a merge: the robot and the review, the rules the

@@ -204,42 +204,15 @@ def test_without_the_credit_check_or_without_a_share_filings_keep_the_usual_cap(
     assert not no_share.on_credit()
 
 
-@pytest.mark.parametrize(
-    ("day", "extractor", "verifier"),
-    [
-        (date(2026, 11, 23), "2.00", "2.00"),  # before the raised caps
-        (date(2026, 11, 24), "4.00", "2.00"),
-        (TODAY, "4.00", "2.00"),
-        (LAST_DAY, "4.00", "2.00"),
-        (date(2026, 12, 9), "2.00", "2.00"),  # back to the usual caps with no change to the file
-        (date(2027, 1, 15), "2.00", "2.00"),
-    ],
-)
-def test_the_committed_file_gives_filings_half_the_raised_caps_until_2026_12_08_only(
-    day: date, extractor: str, verifier: str
-) -> None:
+@pytest.mark.parametrize("day", [date(2026, 11, 24), TODAY, LAST_DAY, date(2026, 12, 9), date(2027, 1, 15)])
+def test_the_committed_file_has_no_raised_caps_so_filings_never_sit_on_the_credit(day: date) -> None:
+    """The credit's raised caps expired on 2026-12-08 and were removed from the file (owner, 2026-12-09)."""
     config = load_config(DEFAULT_CONFIG_PATH)
+    assert all(not role.raised_caps for role in config.roles.values())
     guard = SpendGuard(config, InMemoryLedger(), day, credit_holds=True)
-    assert guard.line("extractor") == Decimal(extractor)
-    assert guard.line("verifier") == Decimal(verifier)
-    assert guard.on_credit() is (Decimal(extractor) > Decimal(2))
-
-
-def test_the_committed_share_is_what_the_owner_allowed() -> None:
-    """Owner, in writing, 2026-11-25: filings on the credit, within the $8 and $4 caps, at most half."""
-    roles = load_config(DEFAULT_CONFIG_PATH).roles
-    for name, role in roles.items():
-        for raised in role.raised_caps:
-            assert raised.filings_share <= Decimal("0.5")
-            if raised.filings_share:
-                assert name in {"extractor", "verifier"}
-                assert raised.filings_approved is not None
-                assert "2026-11-25" in raised.filings_approved
-                assert raised.last_day <= LAST_DAY
-    assert roles["extractor"].cap_on(TODAY) == Decimal("8.00")  # caps unchanged
-    assert roles["verifier"].cap_on(TODAY) == Decimal("4.00")
-    assert roles["extractor"].daily_cap_usd == Decimal("2.00")
-    assert roles["verifier"].daily_cap_usd == Decimal("2.00")
+    assert guard.line("extractor") == config.roles["extractor"].daily_cap_usd
+    assert guard.line("verifier") == config.roles["verifier"].daily_cap_usd
+    assert not guard.on_credit()
 
 
 def test_a_share_over_half_or_without_the_owner_s_approval_is_refused() -> None:
