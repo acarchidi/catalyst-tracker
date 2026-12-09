@@ -1,12 +1,14 @@
 """Where model calls are recorded and daily spend is summed, per role, per New York calendar day."""
 
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Protocol
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Engine, func, insert, select
+from sqlalchemy import Engine, delete, func, insert, select
 
 from catalyst.db.tables import TABLES
 from catalyst.schemas import ModelCall
@@ -29,6 +31,10 @@ class SpendLedger(Protocol):
 
     def record(self, call: ModelCall) -> None:
         """Store one call."""
+        ...
+
+    def replace(self, call_id: UUID, calls: Sequence[ModelCall]) -> None:
+        """Swap a stored call (a batch's booked worst case) for what really happened, in one step."""
         ...
 
 
@@ -56,6 +62,10 @@ class InMemoryLedger:
         """Keep the call in memory."""
         self.calls.append(call)
 
+    def replace(self, call_id: UUID, calls: Sequence[ModelCall]) -> None:
+        """Drop the call `call_id` and keep `calls` in its place."""
+        self.calls = [c for c in self.calls if c.id != call_id] + list(calls)
+
 
 class DatabaseLedger:
     """Ledger backed by the `model_call` table, so every job shares one daily total per role."""
@@ -78,3 +88,10 @@ class DatabaseLedger:
         """Insert the call."""
         with self._engine.begin() as connection:
             connection.execute(insert(_MODEL_CALL).values(**call.model_dump()))
+
+    def replace(self, call_id: UUID, calls: Sequence[ModelCall]) -> None:
+        """Delete the call `call_id` and insert `calls`, in one transaction."""
+        with self._engine.begin() as connection:
+            connection.execute(delete(_MODEL_CALL).where(_MODEL_CALL.c.id == call_id))
+            for call in calls:
+                connection.execute(insert(_MODEL_CALL).values(**call.model_dump()))

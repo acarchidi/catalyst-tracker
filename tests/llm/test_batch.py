@@ -1,6 +1,7 @@
 """Batched model calls (ADR 0087): half price, the cap checked before sending, nothing paid twice."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -9,6 +10,7 @@ import pytest
 from catalyst.llm.client import (
     BatchPendingError,
     Completion,
+    ModelCallError,
     ModelClient,
     ModelError,
     ModelRefusalError,
@@ -42,6 +44,9 @@ class FakeBatcher:
     cancelled: int = 0
     direct_calls: int = 0
     polls: int = 0
+    status_error: bool = False  # the status check fails, as a dropped connection would
+    results_error: bool = False  # the results download fails
+    on_poll: Callable[[], None] | None = None
 
     def complete(
         self, *, model: str, prompt: Prompt, document: str, max_tokens: int, effort: str | None
@@ -57,9 +62,15 @@ class FakeBatcher:
 
     def batch_ended(self, batch_id: str) -> bool:
         self.polls += 1
+        if self.on_poll:
+            self.on_poll()
+        if self.status_error:
+            raise ModelCallError("could not reach Anthropic")
         return self.cancelled > 0 or self.polls > self.finishes_after_polls
 
     def batch_results(self, batch_id: str) -> dict[str, Completion | ModelError | None]:
+        if self.results_error:
+            raise ModelCallError("could not reach Anthropic")
         documents = self.submitted[-1]
         return {name: self.answers.get(document, _done()) for name, document in documents.items()}
 
@@ -227,3 +238,75 @@ def test_wait_is_what_is_left_less_a_margin_and_never_negative() -> None:
     assert batch_wait_seconds(10_000) == 900
     assert batch_wait_seconds(400) == 220
     assert batch_wait_seconds(100) == 0
+
+
+def test_the_worst_case_is_booked_while_the_batch_runs_and_replaced_by_the_real_cost() -> None:
+    adapter = FakeBatcher(finishes_after_polls=2)
+    client, ledger = _client(adapter)
+    seen: list[Decimal] = []
+    adapter.on_poll = lambda: seen.append(ledger.spent(ROLE, NOW.date()))
+    client.prefetch(ROLE, PROMPT, ["a", "b"], wait_seconds=600)
+    worst = client._worst_case(ROLE, PROMPT, "a")  # pyright: ignore[reportPrivateUsage]
+    assert seen
+    assert set(seen) == {worst * 2 * Decimal("0.5")}  # two requests at half their worst case, all the while
+    assert ledger.spent(ROLE, NOW.date()) == Decimal("0.025")  # then only the real costs: 2 x 0.0125
+
+
+def test_errored_and_expired_requests_drop_their_booking_to_zero() -> None:
+    adapter = FakeBatcher(answers={"bad": None})
+    client, ledger = _client(adapter)
+    client.prefetch(ROLE, PROMPT, ["good", "bad"], wait_seconds=600)
+    assert ledger.spent(ROLE, NOW.date()) == Decimal("0.0125")  # only the answered request
+
+
+def test_a_batch_whose_results_never_arrive_keeps_its_booking_for_the_next_run_that_day() -> None:
+    adapter = FakeBatcher(results_error=True)
+    client, ledger = _client(adapter)
+    client.prefetch(ROLE, PROMPT, ["a", "b"], wait_seconds=600)
+    booked = ledger.spent(ROLE, NOW.date())
+    assert booked == client._worst_case(ROLE, PROMPT, "a") * 2 * Decimal("0.5")  # pyright: ignore[reportPrivateUsage]
+    # A later run the same day, on the same ledger, sees it: with the rest of the cap used, nothing goes out.
+    ledger.add_spend(ROLE, NOW, Decimal("1.00") - booked)
+    later = FakeBatcher()
+    again, _ = _client(later, ledger)
+    again.prefetch(ROLE, PROMPT, ["c"], wait_seconds=600)
+    assert later.submitted == []
+
+
+def test_a_cancel_that_does_not_settle_keeps_the_booking() -> None:
+    class Stubborn(FakeBatcher):
+        def batch_ended(self, batch_id: str) -> bool:
+            return False
+
+    adapter = Stubborn()
+    client, ledger = _client(adapter)
+    client.prefetch(ROLE, PROMPT, ["a"], wait_seconds=60)
+    assert ledger.spent(ROLE, NOW.date()) > 0
+    assert [c.cost_usd for c in ledger.calls] == [ledger.spent(ROLE, NOW.date())]
+
+
+@pytest.mark.parametrize("failing", ["status_error", "results_error"])
+def test_a_failed_status_check_or_download_ends_the_stage_cleanly(failing: str) -> None:
+    adapter = FakeBatcher(**{failing: True})  # type: ignore[arg-type]
+    client, ledger = _client(adapter)
+    summary = client.prefetch(ROLE, PROMPT, ["a", "b"], wait_seconds=600)  # raises nothing
+    assert summary.pending == 2
+    assert ledger.spent(ROLE, NOW.date()) > 0  # booked, not lost
+    for document in ("a", "b"):
+        with pytest.raises(BatchPendingError):
+            client.run(ROLE, PROMPT, document)
+    assert adapter.direct_calls == 0
+
+
+def test_choosing_stops_at_the_first_request_that_does_not_fit() -> None:
+    adapter = FakeBatcher()
+    ledger = InMemoryLedger()
+    ledger.add_spend(ROLE, NOW, Decimal("0.98"))  # $0.02 of room: a small request fits, the big one does not
+    client, _ = _client(adapter, ledger)
+    big = "x" * 100_000  # about $0.04 at the batch price: over the room, yet under the input limit
+    summary = client.prefetch(ROLE, PROMPT, ["a", big, "c"], wait_seconds=600)
+    assert list(adapter.submitted[0].values()) == ["a"]  # "c" is not paid for and then thrown away
+    assert (summary.submitted, summary.over_cap) == (1, 2)
+    for document in (big, "c"):
+        with pytest.raises(SpendCapReachedError):
+            client.run(ROLE, PROMPT, document)

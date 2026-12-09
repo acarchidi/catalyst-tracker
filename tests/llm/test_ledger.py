@@ -59,3 +59,14 @@ def test_no_spend_is_zero(ledger: DatabaseLedger) -> None:
 def test_costs_keep_eight_decimal_places(ledger: DatabaseLedger) -> None:
     ledger.record(_call("triage", datetime(2026, 10, 16, 12, 0, tzinfo=UTC), "0.00000105"))
     assert ledger.spent("triage", date(2026, 10, 16)) == Decimal("0.00000105")
+
+
+def test_a_booked_batch_is_replaced_by_the_real_calls_in_one_step(ledger: DatabaseLedger) -> None:
+    at = datetime(2026, 10, 16, 14, 0, tzinfo=UTC)
+    booking = _call("extractor", at, "0.40")
+    ledger.record(booking)
+    assert ledger.spent("extractor", date(2026, 10, 16)) == Decimal("0.4")
+    ledger.replace(booking.id, [_call("extractor", at, "0.05"), _call("extractor", at, "0.06")])
+    assert ledger.spent("extractor", date(2026, 10, 16)) == Decimal("0.11")
+    ledger.replace(booking.id, [])  # a booking already gone is not an error
+    assert ledger.spent("extractor", date(2026, 10, 16)) == Decimal("0.11")

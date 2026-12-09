@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from catalyst.db.tables import TABLES
 from catalyst.extract.run import extract_documents
-from catalyst.llm.client import Completion, ModelClient, ModelError
+from catalyst.llm.client import Completion, ModelCallError, ModelClient, ModelError
 from catalyst.llm.ledger import InMemoryLedger
 from catalyst.llm.pricing import TokenUsage
 from catalyst.llm.prompts import Prompt
@@ -28,6 +28,7 @@ class _Both:
 
     name: str = "fake"
     ends: bool = True
+    status_error: bool = False
     direct: list[str] = field(default_factory=list[str])
     batches: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
     cancelled: int = 0
@@ -50,6 +51,8 @@ class _Both:
         return "b"
 
     def batch_ended(self, batch_id: str) -> bool:
+        if self.status_error:
+            raise ModelCallError("could not reach Anthropic")
         return self.ends or self.cancelled > 0
 
     def batch_results(self, batch_id: str) -> dict[str, Completion | ModelError | None]:
@@ -144,7 +147,8 @@ def test_a_batch_that_times_out_leaves_the_documents_and_the_next_run_stores_eac
     assert stuck.direct == []
     assert _stored(session_factory) == []  # nothing stored, nothing recorded as read
     assert ledger.calls == []  # nothing paid
-    assert [d.error is not None for d in report.documents] == [True, True]
+    assert [d.waiting for d in report.documents] == [True, True]  # waiting, not failed
+    assert report.summary()["documents_failed"] == 0
     # Next run: the batch finishes; each document is stored once, and a third run does nothing.
     working = _Both()
     extract_documents(session_factory, store, _client(working, ledger, batch=True), limit=10, now=lambda: NOW)
@@ -172,3 +176,23 @@ def test_a_batched_run_at_its_cap_reads_nothing_and_stops(
     assert adapter.direct == []
     assert report.stopped is not None
     assert "cap" in report.stopped
+
+
+def test_a_failed_status_check_leaves_the_releases_for_the_next_run_without_crashing_the_job(
+    session_factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    store = LocalSnapshotStore(tmp_path)
+    for key in ("a", "b"):
+        _document(store, session_factory, key, "8-K EX-99.1")
+    broken = _Both(status_error=True)
+    ledger = InMemoryLedger()
+    report = extract_documents(
+        session_factory, store, _client(broken, ledger, batch=True), limit=10, now=lambda: NOW
+    )
+    assert _stored(session_factory) == []
+    assert broken.direct == []
+    assert ledger.spent("extractor", NOW.date()) > 0  # booked, so the next run that day sees it
+    summary = report.summary()
+    assert summary["documents_failed"] == 0  # waiting on a batch is not a failed read
+    assert summary["documents_waiting_for_batch"] == 2
+    assert summary["documents_read"] == 0

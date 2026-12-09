@@ -36,6 +36,8 @@ BATCH_MAX_WAIT_SECONDS = 15 * 60.0  # one stage waits no longer than this for it
 BATCH_MARGIN_SECONDS = 3 * 60.0  # kept back from a stage's time for cancelling and storing answers
 CANCEL_GRACE_SECONDS = 120.0  # how long to wait for a cancelled batch to settle, so what finished is kept
 
+_PENDING = "{role}: no batch answer this run; the next run tries again"
+
 _log = logging.getLogger(__name__)
 
 
@@ -294,28 +296,36 @@ class ModelClient:
         chosen = self._within_cap(role, prompt, wanted, started_at, summary)
         if not chosen:
             return summary
-        pending = BatchPendingError(f"{role}: no batch answer this run; the next run tries again")
-        keys = [key for key, _ in chosen.values()]
+        if wait_seconds <= 0:  # no time left to wait for a batch: send nothing, leave the work
+            return self._leave(role, chosen, summary)
         began = time.monotonic()
-        if wait_seconds > 0:
-            summary.submitted = len(chosen)
-            outcomes = self._send(role, prompt, batcher, chosen, wait_seconds, summary)
-        else:  # no time left to wait for a batch: send nothing, leave the work
-            outcomes = None
+        summary.submitted = len(chosen)
+        # Book the worst case in the ledger before sending, so a batch whose answers never come back
+        # (a dropped connection, a killed job) still counts against the day's cap. The real costs
+        # replace it when the results arrive; if they never do, it stays (ADR 0087).
+        booking = self._book(role, prompt, chosen, started_at)
+        outcomes = self._send(role, prompt, batcher, chosen, wait_seconds, summary, booking)
         if outcomes is None:
-            for key in keys:
-                self._answers[key] = pending
-            summary.pending = len(chosen)
-            return summary
+            return self._leave(role, chosen, summary)
         for name, (key, _) in chosen.items():
             outcome = outcomes.get(name)
             if outcome is None:
-                self._answers[key] = pending
+                self._answers[key] = BatchPendingError(_PENDING.format(role=role))
                 summary.pending += 1
                 continue
             self._answers[key] = self._collect(role, prompt, outcome, started_at, began)
             summary.answered += isinstance(self._answers[key], ModelResult)
+        self._ledger.replace(booking, [])  # the real costs are recorded: drop the booking
         log_event(_log, "batch_collected", role=role, **vars(summary))
+        return summary
+
+    def _leave(
+        self, role: str, chosen: dict[str, tuple[tuple[str, str, str, str], str]], summary: BatchSummary
+    ) -> BatchSummary:
+        """Leave every chosen document for the next run: `run` raises `BatchPendingError` for each."""
+        for key, _ in chosen.values():
+            self._answers[key] = BatchPendingError(_PENDING.format(role=role))
+        summary.pending = len(chosen)
         return summary
 
     def _within_cap(
@@ -333,7 +343,9 @@ class ModelClient:
         chosen: dict[str, tuple[tuple[str, str, str, str], str]] = {}
         for key, document in wanted.items():
             worst_case = self._worst_case(role, prompt, document) * BATCH_PRICE_FACTOR
-            if worst_case > room:
+            if summary.over_cap or worst_case > room:
+                # The first request that does not fit stops the choosing, as it stops the job's loop in
+                # the same order: nothing later is paid for only to be thrown away.
                 self._answers[key] = SpendCapReachedError(
                     f"{role} has no room under its ${settings.cap_on(day)} daily cap for the next "
                     f"batched request (up to ${worst_case}). Stopping until tomorrow (New York time)."
@@ -346,6 +358,28 @@ class ModelClient:
             log_alert(_log, "spend_cap_reached", role=role, batch_requests_left_out=summary.over_cap)
         return chosen
 
+    def _book(
+        self,
+        role: str,
+        prompt: Prompt,
+        chosen: dict[str, tuple[tuple[str, str, str, str], str]],
+        at: datetime,
+    ) -> UUID:
+        """Record the batch's worst case, at the batch price, as one call; return its id."""
+        settings = self._config.roles[role]
+        worst = sum(
+            (
+                self._worst_case(role, prompt, document) * BATCH_PRICE_FACTOR
+                for _, document in chosen.values()
+            ),
+            Decimal(0),
+        )
+        call = self._record(
+            role, settings.provider, settings.model, prompt, TokenUsage(), time.monotonic(), at,
+            "batch-booking", ModelCallStatus.ERROR, cost=worst,
+        )  # fmt: skip
+        return call.id
+
     def _send(
         self,
         role: str,
@@ -354,6 +388,7 @@ class ModelClient:
         chosen: dict[str, tuple[tuple[str, str, str, str], str]],
         wait_seconds: float,
         summary: BatchSummary,
+        booking: UUID,
     ) -> dict[str, Completion | ModelError | None] | None:
         """Submit, wait (at most `wait_seconds`, then cancel), and fetch the results; None if none can be."""
         settings = self._config.roles[role]
@@ -368,6 +403,7 @@ class ModelClient:
             )
         except ModelError as error:
             log_event(_log, "batch_not_submitted", role=role, error=str(error))
+            self._ledger.replace(booking, [])  # nothing was sent, so nothing is owed
             return None
         log_event(_log, "batch_submitted", role=role, batch_id=batch_id, requests=len(chosen))
         try:
@@ -376,13 +412,21 @@ class ModelClient:
                 summary.timed_out = True
                 adapter.cancel_batch(batch_id)
                 ended = self._wait(adapter, batch_id, self._monotonic() + CANCEL_GRACE_SECONDS)
+        except ModelError as error:  # the status check failed: end this stage cleanly; the booking stays
+            log_alert(_log, "batch_status_failed", role=role, batch_id=batch_id, error=str(error))
+            adapter.cancel_batch(batch_id)
+            return None
         except BaseException:
             adapter.cancel_batch(batch_id)  # never leave a batch running that nobody will collect
             raise
         if not ended:
             log_alert(_log, "batch_not_collected", role=role, batch_id=batch_id)
             return None
-        return adapter.batch_results(batch_id)
+        try:
+            return adapter.batch_results(batch_id)
+        except ModelError as error:  # the download failed: the booking stays, the documents wait
+            log_alert(_log, "batch_results_failed", role=role, batch_id=batch_id, error=str(error))
+            return None
 
     def _wait(self, adapter: BatchAdapter, batch_id: str, until: float) -> bool:
         while not adapter.batch_ended(batch_id):

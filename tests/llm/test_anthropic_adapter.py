@@ -249,3 +249,38 @@ class TestBatches:
                 )
             })  # fmt: skip
             assert adapter.batch_ended("b") is ended
+
+
+class TestBatchFailures:
+    """A failing status check, download or result is a `ModelCallError`, never a raw SDK error (ADR 0087)."""
+
+    def _adapter(self, status: int, body: Any) -> AnthropicAdapter:
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(status, json=body, headers={"retry-after-ms": "1"})
+
+        return AnthropicAdapter(api_key="k", transport=httpx2.MockTransport(handler), max_retries=0)
+
+    def test_a_failed_status_check_is_a_model_call_error(self) -> None:
+        with pytest.raises(ModelError):
+            self._adapter(500, {"type": "error", "error": {"type": "api_error", "message": "x"}}).batch_ended(
+                "b"
+            )
+
+    def test_a_failed_results_download_is_a_model_call_error(self) -> None:
+        with pytest.raises(ModelError):
+            self._adapter(
+                500, {"type": "error", "error": {"type": "api_error", "message": "x"}}
+            ).batch_results("b")
+
+    def test_a_result_line_that_cannot_be_read_is_a_model_call_error(self) -> None:
+        done = {"id": "b", "type": "message_batch", "processing_status": "ended"}
+        done["results_url"] = "https://api.anthropic.com/v1/messages/batches/b/results"
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            if request.url.path.endswith("/results"):
+                return httpx2.Response(200, content=b"{not json}\n")
+            return httpx2.Response(200, json=done)
+
+        adapter = AnthropicAdapter(api_key="k", transport=httpx2.MockTransport(handler), max_retries=0)
+        with pytest.raises(ModelError):
+            adapter.batch_results("b")

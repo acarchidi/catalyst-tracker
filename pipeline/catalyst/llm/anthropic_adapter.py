@@ -119,20 +119,33 @@ class AnthropicAdapter:
 
     def batch_ended(self, batch_id: str) -> bool:
         """Whether the batch has finished processing (or finished cancelling)."""
-        return self._client.messages.batches.retrieve(batch_id).processing_status == "ended"
+        try:
+            return self._client.messages.batches.retrieve(batch_id).processing_status == "ended"
+        except anthropic.APIStatusError as error:
+            raise ModelCallError(f"Anthropic returned HTTP {error.status_code}: {error.message}") from error
+        except anthropic.APIError as error:
+            raise ModelCallError(f"could not check the batch: {error}") from error
 
     def batch_results(self, batch_id: str) -> dict[str, Completion | ModelError | None]:
         """Each request's completion or billed failure; None where there is no answer to keep."""
         outcomes: dict[str, Completion | ModelError | None] = {}
-        for entry in self._client.messages.batches.results(batch_id):
-            result = entry.result
-            if result.type != "succeeded":  # errored, expired or cancelled: not billed; retried next run
-                outcomes[entry.custom_id] = None
-                continue
-            try:
-                outcomes[entry.custom_id] = _completion(result.message.model, result.message)
-            except ModelError as error:
-                outcomes[entry.custom_id] = error
+        try:
+            for entry in self._client.messages.batches.results(batch_id):
+                result = entry.result
+                if result.type != "succeeded":  # errored, expired or cancelled: not billed; retried next run
+                    outcomes[entry.custom_id] = None
+                    continue
+                try:
+                    outcomes[entry.custom_id] = _completion(result.message.model, result.message)
+                except ModelError as error:
+                    outcomes[entry.custom_id] = error
+        except anthropic.APIStatusError as error:
+            raise ModelCallError(f"Anthropic returned HTTP {error.status_code}: {error.message}") from error
+        except (
+            anthropic.APIError,
+            ValueError,
+        ) as error:  # a dropped download, or a line that is not a result
+            raise ModelCallError(f"could not read the batch's results: {error}") from error
         return outcomes
 
     def cancel_batch(self, batch_id: str) -> None:

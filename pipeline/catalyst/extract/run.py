@@ -40,6 +40,7 @@ from catalyst.extract.agent import (
 )
 from catalyst.extract.text import document_text, read_page
 from catalyst.llm.client import (
+    BatchPendingError,
     InputTooLargeError,
     ModelClient,
     ModelError,
@@ -76,6 +77,7 @@ class DocumentResult:
     claims_stored: int = 0
     error: str | None = None
     skipped: ReadingSkip | None = None  # why no model read it, if none did
+    waiting: bool = False  # no batch answer this run (not a failure); the next run reads it
     differs: bool = False  # its visible text is not the strict reader's: every claim waits for a person
     skipped_before: bool = False  # a re-check that found the same skip as an earlier run
 
@@ -93,19 +95,29 @@ class ExtractionReport:
         """Return the counts the owner reads in the job summary."""
         catalysts = [c for d in self.documents for c in d.catalysts]
         skips = [d.skipped for d in self.documents if not d.skipped_before]
-        return {
-            "documents_read": sum(d.error is None and d.skipped is None for d in self.documents),
-            "documents_failed": sum(d.error is not None for d in self.documents),
-            "documents_skipped_already_done": self.skipped,
-            "documents_skipped_not_text": skips.count(ReadingSkip.NOT_TEXT),
-            "documents_skipped_no_readable_text": skips.count(ReadingSkip.NO_READABLE_TEXT),
-            "documents_skipped_too_large": skips.count(ReadingSkip.TOO_LARGE),
-            "documents_rechecked_still_skipped": sum(d.skipped_before for d in self.documents),
-            "catalysts_proposed": len(catalysts),
-            "catalysts_passing_every_check": sum(not c["problems"] for c in catalysts),
-            "claims_stored": sum(d.claims_stored for d in self.documents),
-            "stopped_early": self.stopped,
-        } | ({"stopped_for_time": True} if self.stopped_for_time else {})
+        return (
+            {
+                "documents_read": sum(
+                    d.error is None and d.skipped is None and not d.waiting for d in self.documents
+                ),
+                "documents_failed": sum(d.error is not None for d in self.documents),
+                "documents_skipped_already_done": self.skipped,
+                "documents_skipped_not_text": skips.count(ReadingSkip.NOT_TEXT),
+                "documents_skipped_no_readable_text": skips.count(ReadingSkip.NO_READABLE_TEXT),
+                "documents_skipped_too_large": skips.count(ReadingSkip.TOO_LARGE),
+                "documents_rechecked_still_skipped": sum(d.skipped_before for d in self.documents),
+                "catalysts_proposed": len(catalysts),
+                "catalysts_passing_every_check": sum(not c["problems"] for c in catalysts),
+                "claims_stored": sum(d.claims_stored for d in self.documents),
+                "stopped_early": self.stopped,
+            }
+            | ({"stopped_for_time": True} if self.stopped_for_time else {})
+            | self._waiting()
+        )
+
+    def _waiting(self) -> dict[str, int]:
+        waiting = sum(d.waiting for d in self.documents)
+        return {"documents_waiting_for_batch": waiting} if waiting else {}
 
 
 def _utc_now() -> datetime:
@@ -316,6 +328,14 @@ def _until(
         yield row
 
 
+def _note_failure(result: DocumentResult, error: Exception) -> None:
+    """Say why a document went unread: still waiting on a batch (not a failure), or the error."""
+    if isinstance(error, BatchPendingError):
+        result.waiting = True
+    else:
+        result.error = f"{type(error).__name__}: {error}"
+
+
 def _prefetch_releases(
     rows: list[Any],
     store: SnapshotStore,
@@ -412,7 +432,7 @@ def extract_documents(
             report.stopped = str(error)
             break
         except (ModelError, SnapshotStoreError, httpx.HTTPError) as error:
-            result.error = f"{type(error).__name__}: {error}"
+            _note_failure(result, error)
             continue
         if extraction.instructions:
             # A source that tries to steer the model: every claim from it waits for a person.
