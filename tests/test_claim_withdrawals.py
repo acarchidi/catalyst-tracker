@@ -111,8 +111,13 @@ def test_the_shipped_list_reads_and_names_each_reviewed_claim() -> None:
         "8ae23d2f-7ee8-4993-a03f-df0dec154984", "0fc13b1e-ca16-458d-81ec-2c0d0e9d20ca",
         "a273b495-c385-4337-8234-1eb0e9273984", "abdaa876-c5bb-41dc-8607-723ed2701066",
         "07a8fbb7-5d81-4580-b39d-13f1df45e6e6",
+        "2c2214d2-2047-402a-9815-d8351a36e7cf", "a1e8a4c2-c113-4416-b293-3004bb1e45f6",
+        "dd6701f4-0350-4030-99a3-a33e00863dd0",
     ]  # fmt: skip
-    accepted = (date(2026, 11, 24), date(2026, 11, 25), date(2026, 11, 30), date(2026, 12, 7))
+    accepted = (
+        date(2026, 11, 24), date(2026, 11, 25), date(2026, 11, 30), date(2026, 12, 7),
+        date(2026, 12, 16),
+    )  # fmt: skip
     assert all(e.reason and e.added in accepted for e in entries)
 
 
