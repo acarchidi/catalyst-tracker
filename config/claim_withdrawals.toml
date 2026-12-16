@@ -512,3 +512,21 @@ claim = "07a8fbb7-5d81-4580-b39d-13f1df45e6e6"
 reason = "The FDA already approved the ANKTIVA sBLA expansion on 14 October 2026; the January 2027 PDUFA date is no longer upcoming"
 evidence = "https://immunitybio.com/fda-expands-anktiva-approval-for-bcg-unresponsive-non-muscle-invasive-bladder-cancer-to-cover-both-papillary-and-cis-disease/"
 added = 2026-12-07
+
+[[withdrawal]]
+claim = "2c2214d2-2047-402a-9815-d8351a36e7cf"
+reason = "Dianthus reported the claseprubart MMN Phase 2 results on 9 December 2026; the 'December 2026' topline date has passed"
+evidence = "https://www.sec.gov/Archives/edgar/data/1690585/000169058526000051/dnth-ex99_1.htm"
+added = 2026-12-16
+
+[[withdrawal]]
+claim = "a1e8a4c2-c113-4416-b293-3004bb1e45f6"
+reason = "Kyverna completed the miv-cel BLA submission in stiff person syndrome, per its 12 November 2026 release; 'Q4 2026' is stale"
+evidence = "https://www.sec.gov/Archives/edgar/data/1994702/000119312526457040/kytx-ex99_1.htm"
+added = 2026-12-16
+
+[[withdrawal]]
+claim = "dd6701f4-0350-4030-99a3-a33e00863dd0"
+reason = "Kyverna completed the miv-cel BLA submission in stiff person syndrome, per its 12 November 2026 release; 'Q4 2026' is stale"
+evidence = "https://www.sec.gov/Archives/edgar/data/1994702/000119312526457040/kytx-ex99_1.htm"
+added = 2026-12-16
