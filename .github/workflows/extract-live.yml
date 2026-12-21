@@ -121,8 +121,9 @@ jobs:
       # Free: no model call.
       - name: Export published and held catalysts
         if: ${{ inputs.mode == 'export' }}
-        # 30 minutes: on 30 Nov 2026 the export took 9m55s and once hit the old 10-minute limit.
-        timeout-minutes: 30
+        # 45 minutes: the export took 9m55s on 30 Nov 2026 and 27 minutes on 21 Dec 2026, close to
+        # the old 30-minute limit. 45 still fits inside the job's 70 minutes.
+        timeout-minutes: 45
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
